@@ -149,6 +149,7 @@ class ProfileSettingsTests(unittest.TestCase):
         # 2026-11-29: "把agy全部移到luna" — compression runs on Codex too, not on agy quota.
         self.assertIn(("auxiliary.compression.provider", "openai-codex"), setup.PROFILE_SETTINGS)
         self.assertIn(("auxiliary.compression.model", "gpt-6-luna"), setup.PROFILE_SETTINGS)
+        self.assertIn(("auxiliary.compression.base_url", ""), setup.PROFILE_SETTINGS)  # not agy://local
         self.assertIn(("auxiliary.vision.provider", "openai-codex"), setup.PROFILE_SETTINGS)  # antigravity drops images
         for role in ("travel-commander", "trip", "schedule-manager"):
             with self.subTest(role=role):

@@ -7,7 +7,6 @@ Hermes is installed (skipped elsewhere, e.g. CI).
 """
 import json
 import os
-import re
 import unittest
 from pathlib import Path
 
@@ -22,10 +21,31 @@ def has_codex_login(profile_dir):
     return "openai-codex" in data.get("providers", {}) or bool(data.get("credential_pool", {}).get("openai-codex"))
 
 
-def section(text, name, indent=""):
-    """The lines of a top-level (or nested) YAML block, enough for simple key: value checks."""
-    match = re.search(rf"^{indent}{name}:\n((?:{indent}  .*\n?)*)", text, re.M)
-    return match.group(1) if match else ""
+def yaml_value(text, dotted):
+    """A plain `key: value` from nested YAML mappings (no PyYAML here); None when the key is absent."""
+    keys, depth, indent = dotted.split("."), 0, -1
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("- "):
+            continue
+        current = len(line) - len(line.lstrip(" "))
+        if current <= indent:  # left the block we were inside
+            return None
+        name, _, value = stripped.partition(":")
+        if name == keys[depth]:
+            if depth == len(keys) - 1:
+                return value.strip().strip("'\"")
+            depth, indent = depth + 1, current
+    return None
+
+
+class YamlValueTests(unittest.TestCase):
+    def test_reads_nested_keys_across_blank_lines_and_ignores_other_blocks(self):
+        text = "compression:\n  provider: x\nauxiliary:\n  vision:\n    provider: v\n\n  compression:\n    provider: openai-codex\n    base_url: ''\n"
+        self.assertEqual(yaml_value(text, "auxiliary.compression.provider"), "openai-codex")
+        self.assertEqual(yaml_value(text, "auxiliary.compression.base_url"), "")
+        self.assertIsNone(yaml_value(text, "auxiliary.compression.model"))
+        self.assertIsNone(yaml_value("auxiliary:\n  vision:\n    provider: v\nmodel:\n  provider: p\n", "auxiliary.compression.provider"))
 
 
 def profiles_with_codex():
@@ -39,11 +59,14 @@ class LiveModelTests(unittest.TestCase):
         for profile in profiles_with_codex():
             text = (profile / "config.yaml").read_text(encoding="utf-8")
             with self.subTest(profile=profile.name):
-                model = section(text, "model")
-                self.assertIn("provider: openai-codex", model)
-                self.assertIn("default: gpt-6-luna", model)
-                compression = section(text, "compression", "  ")  # auxiliary.compression
-                self.assertNotIn("antigravity", compression)
+                self.assertEqual(yaml_value(text, "model.provider"), "openai-codex")
+                self.assertEqual(yaml_value(text, "model.default"), "gpt-6-luna")
+                # No compression block (or "auto") means Hermes compresses with the main model.
+                provider = yaml_value(text, "auxiliary.compression.provider")
+                if provider not in (None, "", "auto"):
+                    self.assertEqual(provider, "openai-codex")
+                    self.assertEqual(yaml_value(text, "auxiliary.compression.model"), "gpt-6-luna")
+                    self.assertIn(yaml_value(text, "auxiliary.compression.base_url"), (None, ""))
 
 
 if __name__ == "__main__":
