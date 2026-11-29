@@ -832,13 +832,24 @@ class PlacesSqliteTests(unittest.TestCase):
         discover_areas = {area for _, area, _ in mod.DISCOVER_QUERIES}
         for target in ("南投鹿谷", "南投魚池", "南投仁愛", "台中和平", "苗栗泰安", "台南白河", "嘉義阿里山", "屏東恆春"):
             self.assertIn(target, discover_areas)
+            self.assertIsNotNone(mod._OFF_NORTH_AREA_RE.search(target))
         self.assertEqual(
             mod._verify_discovered_area("溪頭森林民宿", "溪頭森林民宿｜鹿谷住宿", "地址：南投縣鹿谷鄉興產路1號", ["049-261-2345"], "南投鹿谷"),
             "南投鹿谷",
         )
-        # Unrelated county result for a 南投鹿谷 query must be rejected
+        self.assertEqual(
+            mod._verify_discovered_area("海角旅宿", "海角旅宿｜恒春住宿", "地址：屏東縣恆春鎮南灣路10號", ["08-888-1234"], "屏東恆春"),
+            "屏東恆春",
+        )
+        # Street name (台北仁愛路), downtown same-county (台中西屯), or conflicting address (花蓮) must be rejected
         self.assertIsNone(
-            mod._verify_discovered_area("花蓮海景民宿", "花蓮海景民宿｜官網", "地址：花蓮縣吉安鄉海岸路1號", ["03-852-0000"], "南投鹿谷")
+            mod._verify_discovered_area("仁愛商旅", "仁愛商旅｜官網", "地址：台北市大安區仁愛路四段10號", ["02-2700-1234"], "南投仁愛")
+        )
+        self.assertIsNone(
+            mod._verify_discovered_area("台中都會飯店", "台中都會飯店｜台中住宿", "地址：台中市西屯區台灣大道100號", ["04-2255-0000"], "台中和平")
+        )
+        self.assertIsNone(
+            mod._verify_discovered_area("溪頭比較民宿", "溪頭與花蓮民宿｜官網", "地址：花蓮縣吉安鄉海岸路1號", ["03-852-0000"], "南投鹿谷")
         )
 
 

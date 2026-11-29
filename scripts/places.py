@@ -1074,14 +1074,14 @@ _AREA_COUNTY_HINTS = {
     "淡水": ("淡水", "新北"),
     "桃園": ("桃園", "中壢", "大溪", "楊梅", "龍潭", "新屋", "大園", "復興", "埔心"),
     "基隆": ("基隆", "八斗子", "和平島", "外木山"),
-    "南投鹿谷": ("鹿谷", "溪頭", "大崙山", "杉林溪", "南投"),
-    "南投魚池": ("魚池", "日月潭", "南投"),
-    "南投仁愛": ("仁愛", "清境", "合歡山", "廬山", "南投"),
-    "台中和平": ("谷關", "和平", "梨山", "台中", "臺中"),
-    "苗栗泰安": ("泰安", "苗栗"),
-    "台南白河": ("關子嶺", "白河", "台南", "臺南"),
-    "嘉義阿里山": ("阿里山", "奮起湖", "番路", "嘉義"),
-    "屏東恆春": ("墾丁", "恆春", "南灣", "車城", "屏東"),
+    "南投鹿谷": ("鹿谷", "溪頭", "大崙山", "杉林溪"),
+    "南投魚池": ("魚池", "日月潭"),
+    "南投仁愛": ("仁愛鄉", "清境", "合歡山", "廬山"),
+    "台中和平": ("和平區", "谷關", "梨山"),
+    "苗栗泰安": ("泰安鄉", "泰安溫泉"),
+    "台南白河": ("關子嶺", "白河"),
+    "嘉義阿里山": ("阿里山", "奮起湖", "番路"),
+    "屏東恆春": ("墾丁", "恆春", "恒春", "南灣", "車城"),
 }
 _ADDRESS_SNIPPET_RE = re.compile(r"(?:地址|位於|位在|交通位置|ADD|ADDRESS)\s*[：:｜|]?\s*([^\n。]{4,60})", re.I)
 _TW_FULL_ADDR_RE = re.compile(
@@ -1114,9 +1114,13 @@ def _verify_discovered_area(name, raw_title, page_text, phones, default_area):
     title_block = f"{name} {raw_title}"
     addr_parts = _ADDRESS_SNIPPET_RE.findall(page_text or "") + _TW_FULL_ADDR_RE.findall(page_text or "")
     addr_hits = " ".join(addr_parts)
-    # 1. Non-northern queries (central/southern Taiwan) must explicitly confirm the target county/town
+    # 1. Non-northern queries (central/southern Taiwan) must explicitly confirm the target town/spot and not conflict with address
     expected = _AREA_COUNTY_HINTS.get(default_area, (default_area,))
     if _OFF_NORTH_AREA_RE.search(default_area):
+        county_prefix = default_area[:2].replace("臺", "台")
+        norm_addr = addr_hits.replace("臺", "台")
+        if norm_addr and county_prefix not in norm_addr and not any(tok in norm_addr for tok in expected):
+            return None
         if any(tok in f"{title_block} {addr_hits}" for tok in expected):
             return default_area
         return None
