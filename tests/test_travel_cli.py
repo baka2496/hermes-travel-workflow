@@ -384,12 +384,14 @@ class OverseasTravelTests(unittest.TestCase):
         waterhouse_lines = ["定 價 $2500", "平 日 $ 1980", "假 日 $ 2280", "*加人400元/人。", "兒童每位加收NT$300元"]
         self.assertEqual(travel.select_best_price_line(waterhouse_lines, nights=0, guests=2, is_weekend=True)[1], 2280)
         self.assertEqual(travel.select_best_price_line(waterhouse_lines, nights=0, guests=2, is_weekend=False)[1], 1980)
-        # Overnight stay (nights=1) must NEVER quote a day-trip bathhouse/hourly room or generic price line
+        # Overnight stay (nights=1) must NEVER quote a day-trip bathhouse/hourly room, blanket/bed-split fee, or <NT$600 add-on
         self.assertIsNone(travel.select_best_price_line([
             "雙人湯屋：NT$400 / 60分鐘",
             "雙人雅緻湯屋：NT$900",
             "豪華套房：NT$1,200 / 1小時",
             "預約政策｜價格：假日NT$1,800",
+            "原價199，住宿客人優惠價160元。",
+            "全館設置為雙人房、三人房｜▶拆床服務費 $300/床、加單人被 $200/件。",
         ], nights=1, guests=2))
         # Room lines noting 服務費另計 / 另加服務費 / 免費停車 must NOT be filtered out as noise
         self.assertEqual(travel.select_best_price_line(["雙人房 NT$3,200（服務費另計）"], nights=1, guests=2)[1], 3200)

@@ -780,6 +780,45 @@ class PlacesSqliteTests(unittest.TestCase):
         self.assertNotIn("破快取湯屋", names_after_err)
         self.assertIn("正常湯屋會館", names_after_err)
 
+    def test_central_and_southern_taiwan_harvest_support(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("places_mod", REPO / "scripts/places.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for county in ("新竹", "苗栗", "台中", "彰化", "南投", "雲林", "嘉義", "台南", "高雄", "屏東"):
+            self.assertIn(county, mod.TAIWAN_COUNTIES)
+            self.assertIn(county, mod.OPENDATA_CITY_MAP)
+            self.assertIn(county, mod.DEFAULT_HARVEST_COUNTIES)
+
+        fake_hotels = [
+            {
+                "HotelName": "溪頭森林溫泉飯店",
+                "WebsiteURL": "https://xitou-hotel.example/rooms",
+                "Description": "鄰近大崙山與溪頭，館內溫泉湯屋",
+                "PostalAddress": {"City": "南投縣", "Town": "鹿谷鄉"},
+            },
+            {
+                "HotelName": "墾丁海景旅宿",
+                "WebsiteURL": "https://kenting-stay.example/",
+                "Description": "鄰近南灣沙灘",
+                "PostalAddress": {"City": "屏東縣", "Town": "恆春鎮"},
+            },
+        ]
+        parsed = mod.parse_opendata_hotels(fake_hotels, ["南投", "屏東"], max_items=10)
+        by_name = {p["name"]: p for p in parsed}
+        self.assertEqual(by_name["溪頭森林溫泉飯店"]["area"], "南投鹿谷")
+        self.assertEqual(by_name["墾丁海景旅宿"]["area"], "屏東恆春")
+
+        # County-level (--area 南投) and town-level (--area 鹿谷) both match 南投鹿谷
+        sample_places = [
+            {"name": "溪頭森林溫泉飯店", "area": "南投鹿谷", "kind": "住宿", "status": "ok", "checked_at": mod.today()},
+            {"name": "墾丁海景旅宿", "area": "屏東恆春", "kind": "住宿", "status": "ok", "checked_at": mod.today()},
+        ]
+        self.assertEqual([p["name"] for p in mod.candidates(sample_places, [], area="南投")], ["溪頭森林溫泉飯店"])
+        self.assertEqual([p["name"] for p in mod.candidates(sample_places, [], area="鹿谷")], ["溪頭森林溫泉飯店"])
+        self.assertEqual([p["name"] for p in mod.candidates(sample_places, [], area="屏東")], ["墾丁海景旅宿"])
+        self.assertEqual([p["name"] for p in mod.candidates(sample_places, [], area="恆春")], ["墾丁海景旅宿"])
+
 
 if __name__ == "__main__":
     unittest.main()
