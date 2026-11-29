@@ -392,7 +392,9 @@ class OverseasTravelTests(unittest.TestCase):
             "預約政策｜價格：假日NT$1,800",
             "原價199，住宿客人優惠價160元。",
             "全館設置為雙人房、三人房｜▶拆床服務費 $300/床、加單人被 $200/件。",
+            "雙人房 NT$599",
         ], nights=1, guests=2))
+        self.assertEqual(travel.select_best_price_line(["雙人房 NT$600"], nights=1, guests=2)[1], 600)
         # Room lines noting 服務費另計 / 另加服務費 / 免費停車 must NOT be filtered out as noise
         self.assertEqual(travel.select_best_price_line(["雙人房 NT$3,200（服務費另計）"], nights=1, guests=2)[1], 3200)
         self.assertEqual(travel.select_best_price_line(["豪華客房 NT$4,500 另加一成服務費"], nights=1, guests=2)[1], 4500)

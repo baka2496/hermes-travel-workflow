@@ -819,6 +819,15 @@ class PlacesSqliteTests(unittest.TestCase):
         self.assertEqual([p["name"] for p in mod.candidates(sample_places, [], area="屏東")], ["墾丁海景旅宿"])
         self.assertEqual([p["name"] for p in mod.candidates(sample_places, [], area="恆春")], ["墾丁海景旅宿"])
 
+        # Hotel rate filter enforces >= NT$600 floor and rejects 拆床 / 加單人被 surcharges
+        kept = mod.filter_opendata_price_lines("opendata_hotel", [
+            "雙人房 NT$600",
+            "雙人房 NT$599",
+            "雙人房｜拆床服務費 NT$800",
+            "雙人房｜加單人被 NT$600",
+        ])
+        self.assertEqual(kept, ["雙人房 NT$600"])
+
 
 if __name__ == "__main__":
     unittest.main()
