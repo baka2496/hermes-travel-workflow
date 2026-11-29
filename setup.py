@@ -43,9 +43,11 @@ PROFILE_SETTINGS = (("compression.threshold_tokens", "64000"),
                     ("session_reset.at_hour", "4"),
                     ("session_reset.idle_minutes", "60"),
                     # The same reply: each compression took 67-92 s with the medium-effort model.
-                    ("auxiliary.compression.provider", "antigravity-oauth"),
-                    ("auxiliary.compression.base_url", "agy://local"),
-                    ("auxiliary.compression.model", "gemini-3.8-flash-low"),
+                    # 2026-11-29: the user moved every bot from agy to Codex gpt-6-luna to save agy
+                    # quota; agy stays only as the fallback when Codex fails.
+                    ("auxiliary.compression.provider", "openai-codex"),
+                    ("auxiliary.compression.base_url", ""),
+                    ("auxiliary.compression.model", "gpt-6-luna"),
                     # 2026-11-20: the antigravity-oauth plugin sends messages as plain text, so its
                     # models never receive an image ("目前收到的訊息中並未附帶任何圖片"). Photos
                     # are checked through the OpenAI Codex login, which sees them (6 s a photo).
