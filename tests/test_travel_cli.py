@@ -726,7 +726,7 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
             "<html><head><title>晶泉丰旅</title></head><body>"
             "<p>國人限定｜週一至週四入住贈送沐蘭面膜乙盒(市值$980元)</p>"
             "<p>每房贈禮盒(價值 $998)</p>"
-            "<p>泉茗客房 NT$8,550</p><p>電話：02-7735-5000</p></body></html>",
+            "<p>泉茗客房 NT$8,550（含價值$998禮盒）</p><p>電話：02-7735-5000</p></body></html>",
             encoding="utf-8",
         )
         import datetime as dt

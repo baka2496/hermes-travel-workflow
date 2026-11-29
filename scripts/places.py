@@ -360,12 +360,16 @@ def add(args):
     return None
 
 
+def _norm_query_text(text):
+    return (text or "").lower().replace("豐", "丰").replace("臺", "台")
+
+
 def _name_matches(place, query):
-    """Match a place by name (case-insensitive); space-separated tokens may match name or area."""
-    tokens = [t.lower() for t in re.split(r"\s+", (query or "").strip()) if t]
+    """Match a place by name (case-insensitive, normalizing 豐/丰 and 臺/台); space-separated tokens may match name or area."""
+    tokens = [_norm_query_text(t) for t in re.split(r"\s+", (query or "").strip()) if t]
     if not tokens:
         return True
-    haystack = f"{place.get('area', '')} {place.get('name', '')}".lower()
+    haystack = _norm_query_text(f"{place.get('area', '')} {place.get('name', '')}")
     return all(t in haystack for t in tokens)
 
 

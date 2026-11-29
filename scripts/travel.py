@@ -731,9 +731,13 @@ DAY_HINTS = ("湯屋", "泡湯", "大眾池", "裸湯", "小時", "分鐘", "門
 BAD_ITEM_HEADS = ("價位資訊", "收費標準", "價格表", "價目表", "費用說明", "房價表", "平假日定義", "溫泉房型", "營運時間及收費", "時間及票價", "預約政策", "溫泉介紹", "飯店服務")
 
 
+GIFT_VALUE_RE = re.compile(r"(?:市值|價值)\s*(?:NT\$|TWD|\$|新台幣|台幣)?\s*[\d,]+\s*元?")
+
+
 def _extract_prices_from_line(line):
+    cleaned = GIFT_VALUE_RE.sub("", line or "")
     vals = []
-    for token in _MONEY.PRICE.findall(line or ""):
+    for token in _MONEY.PRICE.findall(cleaned):
         digits = re.sub(r"\D", "", token)
         if digits.isdigit():
             val = int(digits)
@@ -764,7 +768,7 @@ def _clean_room_label(line, fallback):
 
 PURE_NOISE_HINTS = (
     "加價", "加購", "加人", "加床", "加時", "加收", "酌收", "逾時", "延時", "每加",
-    "毛巾", "礦泉水", "沐浴品", "清潔費", "押金", "折抵", "憑券", "市值", "價值",
+    "毛巾", "礦泉水", "沐浴品", "清潔費", "押金", "折抵", "憑券",
     "車資", "單程", "退款", "退訂", "處理費", "熱水", "冷水", "其他收費",
     "優待票", "敬老", "孩童", "兒童票", "愛心票", "罰鍰",
 )

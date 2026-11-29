@@ -99,6 +99,11 @@ class PlacesTests(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("北投晶泉丰旅", out)
         self.assertNotIn("礁溪晶泉丰旅", out)
+        # Traditional variant 豐 matches 丰
+        rc, out, err = self.run_places("pick", "--name", "晶泉豐旅")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("北投晶泉丰旅", out)
+        self.assertIn("礁溪晶泉丰旅", out)
 
     def test_an_unknown_kind_is_refused(self):
         rc, _, err = self.add("甲", "礁溪", "購物", "https://a.example/", "<p>NT$500</p>")

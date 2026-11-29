@@ -213,19 +213,28 @@ def place_identity(name, official=None, phone=None, area=None):
             "site": f"{host}{page}" if host else "", "area": (area or "").strip()}
 
 
+def _same_area(a, b):
+    aa, bb = (a or "").strip(), (b or "").strip()
+    if not aa or not bb:
+        return True
+    return aa in bb or bb in aa
+
+
 def same_place(a, b):
     """Same name (one inside the other: 瀧乃湯 and 北投瀧乃湯浴室), same phone, or same site and folder.
-    Different areas (e.g. 北投晶泉丰旅 vs 礁溪晶泉丰旅) or different sites with distinct branch names
-    are separate branches even when they share a hotel group's central booking hotline."""
-    if a.get("area") and b.get("area") and a["area"] != b["area"]:
-        return False
+    Different areas (e.g. 北投 vs 礁溪) or different hosts with distinct branch names are separate branches
+    even when they share a hotel group's central booking hotline."""
     names = sorted((a.get("name", ""), b.get("name", "")), key=len)
     same_name = bool(len(names[0]) >= 3 and names[0] in names[1])
     same_site = bool(a.get("site") and a["site"] == b.get("site"))
     if same_name or same_site:
         return True
     if a.get("phone") and len(a["phone"]) >= 7 and a["phone"] == b.get("phone"):
-        if a.get("site") and b.get("site") and a["site"] != b["site"]:
+        if not _same_area(a.get("area"), b.get("area")):
+            return False
+        host_a = (a.get("site") or "").split("/", 1)[0]
+        host_b = (b.get("site") or "").split("/", 1)[0]
+        if host_a and host_b and host_a != host_b:
             return False
         return True
     return False
