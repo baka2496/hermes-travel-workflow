@@ -146,7 +146,9 @@ class ProfileSettingsTests(unittest.TestCase):
         self.assertIn(("session_reset.mode", "both"), setup.PROFILE_SETTINGS)
         self.assertIn(("session_reset.at_hour", "4"), setup.PROFILE_SETTINGS)
         self.assertIn(("session_reset.idle_minutes", "60"), setup.PROFILE_SETTINGS)
-        self.assertIn(("auxiliary.compression.model", "gemini-3.8-flash-low"), setup.PROFILE_SETTINGS)
+        # 2026-11-29: "把agy全部移到luna" — compression runs on Codex too, not on agy quota.
+        self.assertIn(("auxiliary.compression.provider", "openai-codex"), setup.PROFILE_SETTINGS)
+        self.assertIn(("auxiliary.compression.model", "gpt-6-luna"), setup.PROFILE_SETTINGS)
         self.assertIn(("auxiliary.vision.provider", "openai-codex"), setup.PROFILE_SETTINGS)  # antigravity drops images
         for role in ("travel-commander", "trip", "schedule-manager"):
             with self.subTest(role=role):
