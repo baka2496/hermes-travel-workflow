@@ -731,7 +731,7 @@ DAY_HINTS = ("湯屋", "泡湯", "大眾池", "裸湯", "小時", "分鐘", "門
 BAD_ITEM_HEADS = ("價位資訊", "收費標準", "價格表", "價目表", "費用說明", "房價表", "平假日定義", "溫泉房型", "營運時間及收費", "時間及票價", "預約政策", "溫泉介紹", "飯店服務")
 
 
-GIFT_VALUE_RE = re.compile(r"(?:市值|價值)\s*(?:NT\$|TWD|\$|新台幣|台幣)?\s*[\d,]+\s*元?")
+GIFT_VALUE_RE = re.compile(rf"(?:市值|價值)[\s約高達：:]*{_MONEY.PRICE.pattern}")
 
 
 def _extract_prices_from_line(line):
