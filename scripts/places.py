@@ -860,6 +860,14 @@ DISCOVER_QUERIES = (
     ("桃園 景觀農場 門票 票價 官網", "桃園", "自然步道、看風景"),
     ("基隆 景點 門票 官網", "基隆", "海邊"),
     ("宜蘭 溫泉民宿 房價 官網", "宜蘭", "溫泉"),
+    ("鹿谷 溪頭 民宿 房價 官網", "南投鹿谷", "住宿"),
+    ("日月潭 民宿 飯店 房價 官網", "南投魚池", "住宿"),
+    ("清境 民宿 房價 官網", "南投仁愛", "住宿"),
+    ("谷關 溫泉 湯屋 房價 官網", "台中和平", "溫泉"),
+    ("泰安 溫泉 湯屋 房價 官網", "苗栗泰安", "溫泉"),
+    ("關子嶺 溫泉 湯屋 房價 官網", "台南白河", "溫泉"),
+    ("阿里山 民宿 飯店 房價 官網", "嘉義阿里山", "住宿"),
+    ("墾丁 民宿 飯店 房價 官網", "屏東恆春", "住宿"),
 )
 DISCOVER_BLOCKED_HOSTS = (
     *SOCIAL_HOSTS,
@@ -1066,6 +1074,14 @@ _AREA_COUNTY_HINTS = {
     "淡水": ("淡水", "新北"),
     "桃園": ("桃園", "中壢", "大溪", "楊梅", "龍潭", "新屋", "大園", "復興", "埔心"),
     "基隆": ("基隆", "八斗子", "和平島", "外木山"),
+    "南投鹿谷": ("鹿谷", "溪頭", "大崙山", "杉林溪"),
+    "南投魚池": ("魚池", "日月潭"),
+    "南投仁愛": ("仁愛鄉", "清境", "合歡山", "廬山"),
+    "台中和平": ("和平區", "谷關", "梨山"),
+    "苗栗泰安": ("泰安鄉", "泰安溫泉"),
+    "台南白河": ("關子嶺", "白河"),
+    "嘉義阿里山": ("阿里山", "奮起湖", "番路"),
+    "屏東恆春": ("墾丁", "恆春", "恒春", "南灣", "車城"),
 }
 _ADDRESS_SNIPPET_RE = re.compile(r"(?:地址|位於|位在|交通位置|ADD|ADDRESS)\s*[：:｜|]?\s*([^\n。]{4,60})", re.I)
 _TW_FULL_ADDR_RE = re.compile(
@@ -1098,26 +1114,32 @@ def _verify_discovered_area(name, raw_title, page_text, phones, default_area):
     title_block = f"{name} {raw_title}"
     addr_parts = _ADDRESS_SNIPPET_RE.findall(page_text or "") + _TW_FULL_ADDR_RE.findall(page_text or "")
     addr_hits = " ".join(addr_parts)
-    # 1. Phone area code is ONLY used to exclude mismatched regions (checked at phone start, excluding 0800/0809)
-    if not _OFF_NORTH_AREA_RE.search(default_area) and _has_off_north_phone(phones):
+    # 1. Non-northern queries (central/southern Taiwan) must explicitly confirm the target town/spot and not conflict with address
+    expected = _AREA_COUNTY_HINTS.get(default_area, (default_area,))
+    if _OFF_NORTH_AREA_RE.search(default_area):
+        county_prefix = default_area[:2].replace("臺", "台")
+        norm_addr = addr_hits.replace("臺", "台")
+        if norm_addr and county_prefix not in norm_addr and not any(tok in norm_addr for tok in expected):
+            return None
+        if any(tok in f"{title_block} {addr_hits}" for tok in expected):
+            return default_area
         return None
-    # 2. Reject if title or explicit address clearly points outside northern Taiwan
-    if not _OFF_NORTH_AREA_RE.search(default_area):
-        if _OFF_NORTH_AREA_RE.search(title_block):
-            return None
-        if addr_hits and _OFF_NORTH_AREA_RE.search(addr_hits) and not any(
-            tok in addr_hits for tok in _AREA_COUNTY_HINTS.get(default_area, (default_area,))
-        ):
-            return None
-    # 3. Confirm specific northern area strictly from title or explicit address blocks (never broad footer/body text)
+    # 2. Phone area code is ONLY used to exclude mismatched regions (checked at phone start, excluding 0800/0809)
+    if _has_off_north_phone(phones):
+        return None
+    # 3. Reject if title or explicit address clearly points outside northern Taiwan
+    if _OFF_NORTH_AREA_RE.search(title_block):
+        return None
+    if addr_hits and _OFF_NORTH_AREA_RE.search(addr_hits) and not any(tok in addr_hits for tok in expected):
+        return None
+    # 4. Confirm specific northern area strictly from title or explicit address blocks (never broad footer/body text)
     for scope in (title_block, addr_hits):
         if not scope:
             continue
         inferred = _infer_discovered_area(scope, "")
         if inferred:
             return inferred
-    # 4. Fall back to default_area only if title or explicit address confirms the target county
-    expected = _AREA_COUNTY_HINTS.get(default_area, (default_area,))
+    # 5. Fall back to default_area only if title or explicit address confirms the target county
     if any(tok in f"{title_block} {addr_hits}" for tok in expected):
         return default_area
     return None
