@@ -287,6 +287,27 @@ class PackageTests(unittest.TestCase):
         self.assertFalse(plan.same_place(c, d))
         self.assertTrue(plan.same_place(a, plan.place_identity("十分瀑布公園", None)))
 
+    def test_chain_branches_sharing_central_phone_are_two_places(self):
+        # 2026-11-29: 北投晶泉丰旅 & 礁溪晶泉丰旅 share Silks Group hotline 02-7735-5000.
+        load = importlib.util.spec_from_file_location("format_plan", REPO / "scripts/format-plan.py")
+        plan = importlib.util.module_from_spec(load)
+        load.loader.exec_module(plan)
+        bt = plan.place_identity("北投晶泉丰旅", "https://beitou.wellspringbysilks.com/", "02-7735-5000", "北投")
+        jx = plan.place_identity("礁溪晶泉丰旅", "https://member.silkshotelgroup.com/SPYJ/Package/Search", "02-7735-5000", "礁溪")
+        self.assertFalse(plan.same_place(bt, jx))
+        # Even without area (e.g. format-plan package comparison), different hosts + distinct names are separate branches
+        bt_no_area = plan.place_identity("北投晶泉丰旅", "https://beitou.wellspringbysilks.com/", "02-7735-5000")
+        jx_no_area = plan.place_identity("礁溪晶泉丰旅", "https://member.silkshotelgroup.com/SPYJ/Package/Search", "02-7735-5000")
+        self.assertFalse(plan.same_place(bt_no_area, jx_no_area))
+        # Same phone + same host + different page + different name is still the same hotel
+        same_host_a = plan.place_identity("Dragon Spa", "https://dragon.example/", "03-988-1111")
+        same_host_b = plan.place_identity("龍山溫泉會館", "https://dragon.example/rooms?lang=tw", "03-988-1111")
+        self.assertTrue(plan.same_place(same_host_a, same_host_b))
+        # Same name with slightly different area wording (北投 vs 台北北投) still merges
+        area_a = plan.place_identity("北投瀧乃湯浴室", "https://a.example/", "02-2891-2236", "北投")
+        area_b = plan.place_identity("北投瀧乃湯浴室", "https://b.example/", "02-2891-2236", "台北北投")
+        self.assertTrue(plan.same_place(area_a, area_b))
+
     def test_a_sent_reply_is_remembered(self):
         rc, _, err = self.run_packages(self.package("a"), self.package("b"), self.package("c"))
         self.assertEqual(rc, 0, err)

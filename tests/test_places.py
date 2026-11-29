@@ -77,6 +77,34 @@ class PlacesTests(unittest.TestCase):
         self.assertEqual(len(self.saved()), 1)
         self.assertTrue((self.root / "places.backup.json").exists())
 
+    def test_chain_branches_in_different_areas_do_not_overwrite_and_pick_by_name(self):
+        # 2026-11-29: 北投晶泉丰旅 & 礁溪晶泉丰旅 share 02-7735-5000; both must coexist and be searchable by --name.
+        rc1, out1, err1 = self.add(
+            "礁溪晶泉丰旅", "礁溪", "溫泉", "https://member.silkshotelgroup.com/SPYJ/Package/Search",
+            "<p>泉茗客房 TWD 8,550</p><p>訂房專線 02-7735-5000</p>",
+        )
+        self.assertEqual(rc1, 0, err1)
+        rc2, out2, err2 = self.add(
+            "北投晶泉丰旅", "北投", "住宿", "https://beitou.wellspringbysilks.com/",
+            "<p>泉音陽台客房 TWD 13,500</p><p>訂房專線 02-7735-5000</p>",
+        )
+        self.assertEqual(rc2, 0, err2)
+        self.assertIn("收進地點庫", out2)
+        self.assertEqual(len(self.saved()), 2)
+        rc, out, err = self.run_places("pick", "--name", "晶泉丰旅")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("北投晶泉丰旅", out)
+        self.assertIn("礁溪晶泉丰旅", out)
+        rc, out, err = self.run_places("pick", "--name", "北投 晶泉丰旅")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("北投晶泉丰旅", out)
+        self.assertNotIn("礁溪晶泉丰旅", out)
+        # Traditional variant 豐 matches 丰
+        rc, out, err = self.run_places("pick", "--name", "晶泉豐旅")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("北投晶泉丰旅", out)
+        self.assertIn("礁溪晶泉丰旅", out)
+
     def test_an_unknown_kind_is_refused(self):
         rc, _, err = self.add("甲", "礁溪", "購物", "https://a.example/", "<p>NT$500</p>")
         self.assertEqual(rc, 1)

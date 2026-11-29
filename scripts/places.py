@@ -318,7 +318,7 @@ def read_page(url, args):
 
 def identity(place):
     plan = load("format_plan", "format-plan.py")
-    return plan.place_identity(place.get("name"), place.get("official"), place.get("phone"))
+    return plan.place_identity(place.get("name"), place.get("official"), place.get("phone"), place.get("area"))
 
 
 def last_recommended(place, history):
@@ -360,10 +360,25 @@ def add(args):
     return None
 
 
-def candidates(places, history, kind=None, area=None, now=None):
-    """Usable places of this kind and area, the least recently recommended first."""
+def _norm_query_text(text):
+    return (text or "").lower().replace("豐", "丰").replace("臺", "台")
+
+
+def _name_matches(place, query):
+    """Match a place by name (case-insensitive, normalizing 豐/丰 and 臺/台); space-separated tokens may match name or area."""
+    tokens = [_norm_query_text(t) for t in re.split(r"\s+", (query or "").strip()) if t]
+    if not tokens:
+        return True
+    haystack = _norm_query_text(f"{place.get('area', '')} {place.get('name', '')}")
+    return all(t in haystack for t in tokens)
+
+
+def candidates(places, history, kind=None, area=None, now=None, name=None):
+    """Usable places of this kind, area, and optional name, the least recently recommended first."""
     usable = [p for p in places if p.get("status") == "ok" and age_days(p, now) <= STALE_DAYS
-              and (not kind or p.get("kind") in (kind, *ALSO.get(kind, ()))) and (not area or area in p.get("area", ""))]
+              and (not kind or p.get("kind") in (kind, *ALSO.get(kind, ())))
+              and (not area or area in p.get("area", ""))
+              and _name_matches(p, name)]
     return sorted(usable, key=lambda p: (last_recommended(p, history), p.get("name", "")))
 
 
@@ -371,9 +386,11 @@ def pick(args):
     if kind_problem(args.kind):
         return None, kind_problem(args.kind)
     history = load("format_plan", "format-plan.py").read_history(args.history)
-    found = candidates(read_places(args.places), history, args.kind, args.area, args.now)
+    name = getattr(args, "name", None)
+    found = candidates(read_places(args.places), history, args.kind, args.area, args.now, name=name)
     if not found:
-        return None, (f"地點庫沒有{args.area or ''}{args.kind or ''}的地方：用 web_search 找官網，"
+        label = "".join(x for x in (args.area, name, args.kind) if x)
+        return None, (f"地點庫沒有{label}的地方：用 web_search 找官網，"
                       "page-prices.py 讀得到價格的，用 places.py add 收進來")
     lines = []
     for place in found[:args.limit]:
@@ -1502,6 +1519,7 @@ def main():
     some = sub.add_parser("pick")
     some.add_argument("--kind")
     some.add_argument("--area")
+    some.add_argument("--name", help="依店名或關鍵字篩選，例如 晶泉丰旅、瀧乃湯")
     some.add_argument("--limit", type=int, default=6)
     again = sub.add_parser("recheck")
     again.add_argument("--days", type=int, default=7)

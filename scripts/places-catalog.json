@@ -39,6 +39,20 @@
       "note": "官網載明房內觀音石浴池白磺原湯"
     },
     {
+      "name": "北投晶泉丰旅",
+      "area": "北投",
+      "kind": "住宿",
+      "official": "https://beitou.wellspringbysilks.com/",
+      "price_page": "https://member.silkshotelgroup.com/SPBT/Package/Search"
+    },
+    {
+      "name": "礁溪晶泉丰旅",
+      "area": "礁溪",
+      "kind": "住宿",
+      "official": "https://jiaoxi.wellspringbysilks.com/tw/index",
+      "price_page": "https://member.silkshotelgroup.com/SPYJ/Package/Search"
+    },
+    {
       "name": "金山海灣溫泉會館",
       "area": "金山",
       "kind": "住宿",
