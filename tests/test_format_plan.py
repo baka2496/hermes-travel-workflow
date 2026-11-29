@@ -287,6 +287,19 @@ class PackageTests(unittest.TestCase):
         self.assertFalse(plan.same_place(c, d))
         self.assertTrue(plan.same_place(a, plan.place_identity("十分瀑布公園", None)))
 
+    def test_chain_branches_sharing_central_phone_are_two_places(self):
+        # 2026-11-29: 北投晶泉丰旅 & 礁溪晶泉丰旅 share Silks Group hotline 02-7735-5000.
+        load = importlib.util.spec_from_file_location("format_plan", REPO / "scripts/format-plan.py")
+        plan = importlib.util.module_from_spec(load)
+        load.loader.exec_module(plan)
+        bt = plan.place_identity("北投晶泉丰旅", "https://beitou.wellspringbysilks.com/", "02-7735-5000", "北投")
+        jx = plan.place_identity("礁溪晶泉丰旅", "https://member.silkshotelgroup.com/SPYJ/Package/Search", "02-7735-5000", "礁溪")
+        self.assertFalse(plan.same_place(bt, jx))
+        # Even without area (e.g. format-plan package comparison), different sites + distinct names are separate branches
+        bt_no_area = plan.place_identity("北投晶泉丰旅", "https://beitou.wellspringbysilks.com/", "02-7735-5000")
+        jx_no_area = plan.place_identity("礁溪晶泉丰旅", "https://member.silkshotelgroup.com/SPYJ/Package/Search", "02-7735-5000")
+        self.assertFalse(plan.same_place(bt_no_area, jx_no_area))
+
     def test_a_sent_reply_is_remembered(self):
         rc, _, err = self.run_packages(self.package("a"), self.package("b"), self.package("c"))
         self.assertEqual(rc, 0, err)

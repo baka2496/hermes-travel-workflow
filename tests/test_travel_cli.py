@@ -713,6 +713,76 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
             else:
                 os.environ["HERMES_HOME"] = old
 
+    def test_local_filters_by_place_name_across_areas(self):
+        d = Path(scratch.new_dir("travel-local-name"))
+        shared = d / "shared" / "travel-workflow"
+        shared.mkdir(parents=True)
+        (shared / "preferences.json").write_text(
+            json.dumps({"origin": "新北市新莊區", "public_transit": False, "traveler_count": 2}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        html = d / "wellspring.html"
+        html.write_text(
+            "<html><head><title>晶泉丰旅</title></head><body>"
+            "<p>國人限定｜週一至週四入住贈送沐蘭面膜乙盒(市值$980元)</p>"
+            "<p>每房贈禮盒(價值 $998)</p>"
+            "<p>泉茗客房 NT$8,550</p><p>電話：02-7735-5000</p></body></html>",
+            encoding="utf-8",
+        )
+        import datetime as dt
+        today_iso = dt.date.today().isoformat()
+        places = [
+            {
+                "name": "北投晶泉丰旅", "area": "北投", "kind": "住宿",
+                "official": "https://beitou.wellspringbysilks.com/",
+                "price_page": "https://member.silkshotelgroup.com/SPBT/Package/Search",
+                "phone": "02-7735-5000", "prices": ["泉音客房｜NT$13,500"], "free": False,
+                "checked_at": today_iso, "added_at": today_iso, "status": "ok",
+            },
+            {
+                "name": "礁溪晶泉丰旅", "area": "礁溪", "kind": "溫泉",
+                "official": "https://jiaoxi.wellspringbysilks.com/tw/index",
+                "price_page": "https://member.silkshotelgroup.com/SPYJ/Package/Search",
+                "phone": "02-7735-5000", "prices": ["泉茗客房｜NT$8,550"], "free": False,
+                "checked_at": today_iso, "added_at": today_iso, "status": "ok",
+            },
+            {
+                "name": "其他溫泉旅館", "area": "烏來", "kind": "溫泉",
+                "official": "https://other.example/", "price_page": "https://other.example/p",
+                "phone": "02-2661-0000", "prices": ["雙人湯屋｜NT$1,200"], "free": False,
+                "checked_at": today_iso, "added_at": today_iso, "status": "ok",
+            },
+        ]
+        places_path = shared / "places.json"
+        places_path.write_text(json.dumps({"places": places}, ensure_ascii=False), encoding="utf-8")
+        proc = subprocess.run(
+            [
+                sys.executable, str(REPO / "scripts/travel.py"), "local",
+                "--name", "晶泉丰旅", "--date", "2026-12-05", "--nights", "1",
+                "--hermes-root", str(d), "--places", str(places_path), "--html-file", str(html),
+            ],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("北投晶泉丰旅", proc.stdout)
+        self.assertIn("礁溪晶泉丰旅", proc.stdout)
+        self.assertIn("NT$8,550", proc.stdout)
+        self.assertNotIn("NT$980", proc.stdout)
+        self.assertNotIn("NT$998", proc.stdout)
+        self.assertNotIn("其他溫泉旅館", proc.stdout)
+        self.assertIn("晶泉丰旅", proc.stdout.splitlines()[1])
+
+        miss = subprocess.run(
+            [
+                sys.executable, str(REPO / "scripts/travel.py"), "local",
+                "--name", "不存在飯店", "--date", "2026-12-05",
+                "--hermes-root", str(d), "--places", str(places_path), "--html-file", str(html),
+            ],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(miss.returncode, 1)
+        self.assertIn("名稱=不存在飯店", miss.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

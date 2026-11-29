@@ -202,7 +202,7 @@ SAME_CONVERSATION_S = 30 * 60
 MAX_REPEATS = 2
 
 
-def place_identity(name, official=None, phone=None):
+def place_identity(name, official=None, phone=None, area=None):
     """What tells one place from another: its name without spaces, its phone digits, its page's address.
     The whole address, query too: a tourism site keeps every attraction in one folder (Antigravity's review)."""
     from urllib.parse import urlsplit
@@ -210,15 +210,25 @@ def place_identity(name, official=None, phone=None):
     host = parts.netloc.lower().removeprefix("www.")
     page = parts.path.rstrip("/") + (f"?{parts.query}" if parts.query else "")
     return {"name": re.sub(r"\s+", "", name or ""), "phone": re.sub(r"\D", "", phone or ""),
-            "site": f"{host}{page}" if host else ""}
+            "site": f"{host}{page}" if host else "", "area": (area or "").strip()}
 
 
 def same_place(a, b):
-    """Same name (one inside the other: 瀧乃湯 and 北投瀧乃湯浴室), same phone, or same site and folder."""
+    """Same name (one inside the other: 瀧乃湯 and 北投瀧乃湯浴室), same phone, or same site and folder.
+    Different areas (e.g. 北投晶泉丰旅 vs 礁溪晶泉丰旅) or different sites with distinct branch names
+    are separate branches even when they share a hotel group's central booking hotline."""
+    if a.get("area") and b.get("area") and a["area"] != b["area"]:
+        return False
     names = sorted((a.get("name", ""), b.get("name", "")), key=len)
-    return bool((len(names[0]) >= 3 and names[0] in names[1])
-                or (a.get("phone") and len(a["phone"]) >= 7 and a["phone"] == b.get("phone"))
-                or (a.get("site") and a["site"] == b.get("site")))
+    same_name = bool(len(names[0]) >= 3 and names[0] in names[1])
+    same_site = bool(a.get("site") and a["site"] == b.get("site"))
+    if same_name or same_site:
+        return True
+    if a.get("phone") and len(a["phone"]) >= 7 and a["phone"] == b.get("phone"):
+        if a.get("site") and b.get("site") and a["site"] != b["site"]:
+            return False
+        return True
+    return False
 
 
 def read_history(path):

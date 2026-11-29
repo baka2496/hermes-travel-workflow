@@ -764,7 +764,7 @@ def _clean_room_label(line, fallback):
 
 PURE_NOISE_HINTS = (
     "加價", "加購", "加人", "加床", "加時", "加收", "酌收", "逾時", "延時", "每加",
-    "毛巾", "礦泉水", "沐浴品", "清潔費", "押金", "折抵", "憑券",
+    "毛巾", "礦泉水", "沐浴品", "清潔費", "押金", "折抵", "憑券", "市值", "價值",
     "車資", "單程", "退款", "退訂", "處理費", "熱水", "冷水", "其他收費",
     "優待票", "敬老", "孩童", "兒童票", "愛心票", "罰鍰",
 )
@@ -956,7 +956,9 @@ def transport_text(prefs, area):
     return f"開車或大眾運輸前往{area or '目的地'}"
 
 
-def pick_mixed_candidates(places_mod, all_places, history, *, kind=None, area=None, interests=None, now=None, limit=9):
+def pick_mixed_candidates(places_mod, all_places, history, *, kind=None, area=None, name=None, interests=None, now=None, limit=9):
+    if name:
+        return places_mod.candidates(all_places, history, kind=kind, area=area, now=now, name=name)[:limit]
     if kind:
         return places_mod.candidates(all_places, history, kind=kind, area=area, now=now)[:limit]
     # Mix across preferred interests so 3 packages aren't all the same kind
@@ -1044,14 +1046,18 @@ def cmd_local(args):
         if disq_names:
             all_places = [p for p in all_places if not any(dn and dn in (p.get("name") or "") for dn in disq_names)]
     history = format_mod.read_history(history_path)
+    name_filter = getattr(args, "name", None)
     cands = pick_mixed_candidates(
         places_mod, all_places, history,
-        kind=effective_kind, area=args.area,
+        kind=effective_kind, area=args.area, name=name_filter,
         interests=prefs.get("interests") if not effective_kind else None,
         limit=max(6, args.limit),
     )
     if not cands:
-        print(f"地點庫沒有符合條件的地方（地區={args.area or '不限'}、類型={effective_kind or '不限'}）；"
+        parts = [f"地區={args.area or '不限'}", f"類型={effective_kind or '不限'}"]
+        if name_filter:
+            parts.insert(0, f"名稱={name_filter}")
+        print(f"地點庫沒有符合條件的地方（{'、'.join(parts)}）；"
               "請用 web_search 找官網後用 travel.py add-place 收錄。", file=sys.stderr)
         return 1
 
@@ -1155,9 +1161,11 @@ def cmd_local(args):
 
     # Header & concise user-facing few_reason (no internal jargon, single primary reason)
     date_label = f"{short_date(date_iso)}–{short_date(checkout_iso)}" if checkout_iso else short_date(date_iso)
-    area_label = args.area or (effective_kind or "週末出遊")
+    area_label = args.area or name_filter or (effective_kind or "週末出遊")
     header = f"{date_label} {area_label} {guests}人"
-    primary_reason = next(iter(sorted(skip_reasons)), "目前能查到官網價的僅此幾家")
+    default_reason = (f"地點庫中「{name_filter}」僅有這 {len(pkg_objs)} 間"
+                      if name_filter else "目前能查到官網價的僅此幾家")
+    primary_reason = next(iter(sorted(skip_reasons)), default_reason)
     few_reason = f"只有 {len(pkg_objs)} 間符合，因為{primary_reason}" if len(pkg_objs) < 3 else None
 
     common = SimpleNamespace(header=header, few_reason=few_reason, **common_base)
@@ -1261,6 +1269,7 @@ def main(argv=None):
 
     loc = sub.add_parser("local", help="build 3 verified ready-to-book local packages in one step")
     loc.add_argument("--area", help="destination area, e.g. 礁溪, 烏來, 北投")
+    loc.add_argument("--name", help="filter by place name, e.g. 晶泉丰旅, 瀧乃湯")
     loc.add_argument("--kind", help="category: 溫泉, 住宿, 自然步道、看風景, 海邊, 老街、小吃、夜市, 其他")
     loc.add_argument("--date", help="trip date YYYY-MM-DD (default: upcoming Saturday)")
     loc.add_argument("--nights", type=int, default=0, help="number of nights (0 = day trip)")
