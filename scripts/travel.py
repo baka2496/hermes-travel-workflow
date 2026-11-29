@@ -768,7 +768,7 @@ def _clean_room_label(line, fallback):
 
 PURE_NOISE_HINTS = (
     "加價", "加購", "加人", "加床", "加時", "加收", "酌收", "逾時", "延時", "每加",
-    "毛巾", "礦泉水", "沐浴品", "清潔費", "押金", "折抵", "憑券",
+    "毛巾", "礦泉水", "沐浴品", "清潔費", "押金", "折抵", "憑券", "拆床", "加單人被", "加棉被",
     "車資", "單程", "退款", "退訂", "處理費", "熱水", "冷水", "其他收費",
     "優待票", "敬老", "孩童", "兒童票", "愛心票", "罰鍰",
 )
@@ -898,6 +898,8 @@ def select_best_price_line(lines, *, nights=0, guests=2, is_weekend=True, month=
 
         mode_score = 0
         if nights > 0:
+            if unit < 600:
+                continue  # overnight room rate in Taiwan is never under NT$600 (filters blanket/meal/discount lines)
             has_day_only = any(k in ln for k in ("湯屋", "分鐘", "小時", "泡湯", "大眾池", "裸湯", "風呂"))
             has_overnight = any(k in ln for k in OVERNIGHT_HINTS)
             if has_day_only or not has_overnight:
