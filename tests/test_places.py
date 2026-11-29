@@ -828,6 +828,19 @@ class PlacesSqliteTests(unittest.TestCase):
         ])
         self.assertEqual(kept, ["雙人房 NT$600"])
 
+        # Discover queries include central/southern destinations and verify their areas strictly
+        discover_areas = {area for _, area, _ in mod.DISCOVER_QUERIES}
+        for target in ("南投鹿谷", "南投魚池", "南投仁愛", "台中和平", "苗栗泰安", "台南白河", "嘉義阿里山", "屏東恆春"):
+            self.assertIn(target, discover_areas)
+        self.assertEqual(
+            mod._verify_discovered_area("溪頭森林民宿", "溪頭森林民宿｜鹿谷住宿", "地址：南投縣鹿谷鄉興產路1號", ["049-261-2345"], "南投鹿谷"),
+            "南投鹿谷",
+        )
+        # Unrelated county result for a 南投鹿谷 query must be rejected
+        self.assertIsNone(
+            mod._verify_discovered_area("花蓮海景民宿", "花蓮海景民宿｜官網", "地址：花蓮縣吉安鄉海岸路1號", ["03-852-0000"], "南投鹿谷")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
