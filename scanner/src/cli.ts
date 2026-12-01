@@ -192,7 +192,7 @@ async function report(filter: string, limit: number) {
 const MAX_HOTELS = 8;
 const ROOM_CHECK_CANDIDATES = 15; // the cheapest well-rated hotels whose prices panel is opened to confirm a private room
 const PLAN_MAX_HOTELS = 4; // plan cards only render top 2 confirmed hotels; no need to open 15 panels + Photos tabs
-const PLAN_ROOM_CHECK_CANDIDATES = 6;
+const PLAN_ROOM_CHECK_CANDIDATES = 8;
 const NEARBY_CANDIDATES = 4; // per nearby area
 const NEARBY_PER_AREA = 2;
 const GOOD_RATING = 3.5;
@@ -798,10 +798,10 @@ async function planForCard(cityArg: string | undefined, outboundDate: string | u
   const found = await cachedFlights(origin, stay, currency, country).catch(error => {
     if (!isBlocked(error)) throw error;
     noteBlocked(error);
-    return 'limited' as const;
+    return { limitedMinutes: Math.max(1, Math.round(cooldownMs(error) / 60_000)) };
   });
-  if (found === 'limited') {
-    say(`${heading}\n\n${planLimitedNote(LIMIT_COOLDOWN_MINUTES)}`);
+  if (found && 'limitedMinutes' in found) {
+    say(`${heading}\n\n${planLimitedNote(found.limitedMinutes)}`);
     return;
   }
   if (!found?.flights.length) {

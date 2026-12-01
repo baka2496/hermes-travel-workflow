@@ -167,7 +167,7 @@ test('a lookup someone waits on is noted; a limit pauses the background and plan
   const start = source.indexOf('async function planForCard');
   const plan = source.slice(start, source.indexOf('\n}\n', start));
   assert.match(plan, /if \(!isBlocked\(error\)\) throw error;\s+noteBlocked\(error\);/);
-  assert.match(plan, /planLimitedNote\(LIMIT_COOLDOWN_MINUTES\)/);
+  assert.match(plan, /planLimitedNote\(found\.limitedMinutes\)/);
   assert.ok(source.includes('不用查原因') && source.includes('這張卡不要重跑') && !source.includes('分鐘後再跑一次 plan'));
   // A limit does not message the user; a block still does.
   assert.match(source, /noteBlocked\(error\) && !isLimited\(error\)\) await sendAlert/);
