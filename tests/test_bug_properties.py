@@ -198,6 +198,30 @@ class TripCostPropertyTests(unittest.TestCase):
         self.assertEqual(trip_cost.FREE.pattern, page_evidence.FREE.pattern)
         self.assertEqual(places.FREE.pattern, page_evidence.FREE.pattern)
 
+    def test_read_preferences_fallback_and_validation(self):
+        """hermes_sessions.read_preferences: profile fallback, corrupt-JSON fallback, and non-dict rejection."""
+        hermes_sessions = _load("prop_hermes_sessions", SCRIPTS / "hermes_sessions.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root_prefs = root / "shared" / "travel-workflow" / "preferences.json"
+            root_prefs.parent.mkdir(parents=True, exist_ok=True)
+            root_prefs.write_text('{"show_unconfirmed": false}', encoding="utf-8")
+
+            # 1. Profile folder falls back two levels up to Hermes root
+            profile = root / "profiles" / "trip"
+            profile.mkdir(parents=True, exist_ok=True)
+            self.assertEqual(hermes_sessions.read_preferences(profile), {"show_unconfirmed": False})
+
+            # 2. Corrupt JSON in profile falls back to root preferences.json
+            bad_profile_prefs = profile / "shared" / "travel-workflow" / "preferences.json"
+            bad_profile_prefs.parent.mkdir(parents=True, exist_ok=True)
+            bad_profile_prefs.write_text("{broken json", encoding="utf-8")
+            self.assertEqual(hermes_sessions.read_preferences(profile), {"show_unconfirmed": False})
+
+            # 3. Non-dict JSON returns None
+            root_prefs.write_text("[1, 2, 3]", encoding="utf-8")
+            self.assertIsNone(hermes_sessions.read_preferences(root))
+
 
 # ---------------------------------------------------------------------------
 # C. page_evidence.py: wrap-around months, URL-encoded text, phones, hidden HTML
