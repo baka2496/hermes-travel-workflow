@@ -11,6 +11,7 @@ import base64
 import datetime as dt
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -520,9 +521,11 @@ class TravelLocalAndComparePropertyTests(unittest.TestCase):
         self, near_price, far_cheaper_price, other_price, delta_near, delta_far
     ):
         """72c1c0e / 47abcc2: SQL ranking prefers ±14d matching tripLength over cheaper distant dates, sorted ascending."""
-        target = dt.date.today() + dt.timedelta(days=60)
+        today = dt.date.today()
+        target = today + dt.timedelta(days=60)
         near_ob = (target + dt.timedelta(days=delta_near)).isoformat()
         far_ob = (target + dt.timedelta(days=delta_far)).isoformat()
+        self.assertGreater(far_ob, today.isoformat(), f"far_ob must be in the future (target={target.isoformat()})")
         now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "trip-bot.db"
@@ -542,11 +545,12 @@ class TravelLocalAndComparePropertyTests(unittest.TestCase):
             finally:
                 con.close()
             total, ranked = travel.query_japan_sql_rankings(db_path, nights=3, outbound=target.isoformat())
-            self.assertEqual(total, 2)
+            ctx_msg = f"target={target.isoformat()}, near_ob={near_ob}, far_ob={far_ob}"
+            self.assertEqual(total, 2, ctx_msg)
             by_city = {en: price for en, _, price in ranked}
-            self.assertEqual(by_city["Fukuoka"], near_price)
-            self.assertEqual(by_city["Osaka"], other_price)
-            self.assertEqual([r[2] for r in ranked], sorted(r[2] for r in ranked))
+            self.assertEqual(by_city["Fukuoka"], near_price, ctx_msg)
+            self.assertEqual(by_city["Osaka"], other_price, ctx_msg)
+            self.assertEqual([r[2] for r in ranked], sorted(r[2] for r in ranked), ctx_msg)
 
 
 # ---------------------------------------------------------------------------
@@ -820,8 +824,17 @@ class PropEngineSelfTests(unittest.TestCase):
 
         rec_a(self)
         rec_b(self)
-        self.assertGreaterEqual(len(seen_a), 1)
+        expected_trials = int(os.environ.get("PROP_TRIALS", "25"))
+        self.assertEqual(len(seen_a), expected_trials)
         self.assertEqual(seen_a, seen_b)
+
+    def test_forall_propagates_skip_test(self):
+        @forall(trials=10, seed=99, x=integers(0, 10))
+        def skipping_prop(case, x):
+            case.skipTest("not applicable")
+
+        with self.assertRaises(unittest.SkipTest):
+            skipping_prop(self)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import functools
 import hashlib
 import os
 import random
+import unittest
 
 
 class Strategy:
@@ -191,6 +192,8 @@ def _shrink_kwargs(fn, self_obj, strategies: dict[str, Strategy], failing: dict,
                 trial = {**best, k: cand}
                 try:
                     fn(self_obj, **trial)
+                except unittest.SkipTest:
+                    continue
                 except exc_type:
                     best = trial
                     improved = True
@@ -218,6 +221,8 @@ def forall(*, trials: int = 150, seed: int | None = None, examples=(), **strateg
             for ex in examples:
                 try:
                     fn(self, **ex)
+                except unittest.SkipTest:
+                    raise
                 except Exception as exc:
                     raise AssertionError(
                         f"Property {fn.__name__} failed on curated example {ex!r} "
@@ -228,6 +233,8 @@ def forall(*, trials: int = 150, seed: int | None = None, examples=(), **strateg
                 kwargs = {k: strat.draw(rng) for k, strat in strategies.items()}
                 try:
                     fn(self, **kwargs)
+                except unittest.SkipTest:
+                    raise
                 except Exception as exc:
                     shrunk = _shrink_kwargs(fn, self, strategies, kwargs, type(exc))
                     raise AssertionError(
