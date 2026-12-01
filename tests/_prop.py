@@ -182,7 +182,7 @@ def _default_seed(name: str) -> int:
     return int(hashlib.sha256(name.encode("utf-8")).hexdigest()[:8], 16)
 
 
-def _shrink_kwargs(fn, self_obj, strategies: dict[str, Strategy], failing: dict, max_steps: int = 40):
+def _shrink_kwargs(fn, self_obj, strategies: dict[str, Strategy], failing: dict, exc_type: type[Exception], max_steps: int = 40):
     best = dict(failing)
     for _ in range(max_steps):
         improved = False
@@ -191,10 +191,12 @@ def _shrink_kwargs(fn, self_obj, strategies: dict[str, Strategy], failing: dict,
                 trial = {**best, k: cand}
                 try:
                     fn(self_obj, **trial)
-                except AssertionError:
+                except exc_type:
                     best = trial
                     improved = True
                     break
+                except Exception:
+                    continue
             if improved:
                 break
         if not improved:
@@ -216,20 +218,22 @@ def forall(*, trials: int = 150, seed: int | None = None, examples=(), **strateg
             for ex in examples:
                 try:
                     fn(self, **ex)
-                except AssertionError as exc:
+                except Exception as exc:
                     raise AssertionError(
-                        f"Property {fn.__name__} failed on curated example {ex!r}: {exc}"
+                        f"Property {fn.__name__} failed on curated example {ex!r} "
+                        f"({type(exc).__name__}): {exc}"
                     ) from exc
 
             for i in range(total_trials):
                 kwargs = {k: strat.draw(rng) for k, strat in strategies.items()}
                 try:
                     fn(self, **kwargs)
-                except AssertionError as exc:
-                    shrunk = _shrink_kwargs(fn, self, strategies, kwargs)
+                except Exception as exc:
+                    shrunk = _shrink_kwargs(fn, self, strategies, kwargs, type(exc))
                     raise AssertionError(
                         f"Property {fn.__name__} falsified on trial {i + 1}/{total_trials} "
-                        f"(seed={used_seed}). Minimal counterexample: {shrunk!r}. Error: {exc}"
+                        f"(seed={used_seed}). Minimal counterexample: {shrunk!r}. "
+                        f"{type(exc).__name__}: {exc}"
                     ) from exc
 
         return wrapper
