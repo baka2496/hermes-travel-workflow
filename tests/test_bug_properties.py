@@ -193,6 +193,11 @@ class TripCostPropertyTests(unittest.TestCase):
         """8cd8bce: free parking/Wi-Fi/breakfast must never satisfy admission-only FREE."""
         self.assertIsNone(trip_cost.FREE.search(f"{room}附設{perk}"))
 
+    def test_shared_single_source_of_truth_invariants(self):
+        """Dedup guard: trip-cost.py and places.py must share page_evidence.FREE pattern verbatim."""
+        self.assertEqual(trip_cost.FREE.pattern, page_evidence.FREE.pattern)
+        self.assertEqual(places.FREE.pattern, page_evidence.FREE.pattern)
+
 
 # ---------------------------------------------------------------------------
 # C. page_evidence.py: wrap-around months, URL-encoded text, phones, hidden HTML

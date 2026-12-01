@@ -45,15 +45,23 @@ def kind_problem(kind, required=False):
         return f"--kind 要是其中一種：{'、'.join(KINDS)}（要過夜就用 住宿，溫泉飯店也會列出來）"
     return None
 STALE_DAYS = 30          # prices not read again for this long are not offered
-FREE = re.compile(r"免費入園|免費參觀|免費開放|免費入場|免門票|免收費|不收費|不需門票|無需門票|免入園費"
-                  r"|(門票|入園|入場|參觀)[^。\n]{0,6}免費")
+_MOD_CACHE = {}
 
 
 def load(name, filename):
+    mod = _MOD_CACHE.get(filename)
+    if mod is not None:
+        return mod
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
     spec = importlib.util.spec_from_file_location(name, HERE / filename)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _MOD_CACHE[filename] = module
     return module
+
+
+FREE = load("page_evidence", "page_evidence.py").FREE
 
 
 PLACES_SCHEMA = """
@@ -446,10 +454,6 @@ TAIWAN_COUNTIES = {
 DEFAULT_HARVEST_COUNTIES = (
     "台北", "新北", "基隆", "桃園", "宜蘭",
     "新竹", "苗栗", "台中", "彰化", "南投", "雲林", "嘉義", "台南", "高雄", "屏東",
-)
-OLD_STREET_HINTS = (
-    "老街", "夜市", "廟口", "商圈", "花市", "紅樓", "九份", "平溪", "烏來", "金山", "淡水", "深坑", "三峽", "鶯歌", "大溪老街",
-    "內灣", "北埔", "南庄", "鹿港", "逢甲", "安平", "旗山", "美濃", "恆春古城",
 )
 BEACH_HINTS = (
     "海濱", "漁港", "漁人碼頭", "燈塔", "左岸", "蜜月灣", "沙灘", "海岸", "潮境", "富貴角", "淺水灣", "白沙灣", "金色水岸",

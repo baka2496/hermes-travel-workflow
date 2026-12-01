@@ -29,6 +29,19 @@ def databases(home):
     return ([home / "state.db"] if (home / "state.db").is_file() else []) + profile_databases(home)
 
 
+def read_preferences(home):
+    """Read shared/travel-workflow/preferences.json under a Hermes root or profile folder, or None."""
+    home = Path(home)
+    for root in (home, home.parent.parent):
+        path = root / "shared" / "travel-workflow" / "preferences.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        return data if isinstance(data, dict) else None
+    return None
+
+
 @contextmanager
 def read_only(path, timeout=5):
     """A read-only connection; never writes, never creates the file."""

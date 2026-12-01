@@ -156,12 +156,7 @@ def hermes_home():
 
 def preferences(home):
     """preferences.json under a Hermes root or a profile's folder, or None."""
-    for root in (home, home.parent.parent):
-        try:
-            return json.loads((root / "shared" / "travel-workflow" / "preferences.json").read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            continue
-    return None
+    return hermes_sessions.read_preferences(home)
 
 
 def budget_problems(message, home=None):

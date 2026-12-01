@@ -115,6 +115,9 @@ def latest_page_text(hermes_root, source, now=None):
 
 PRICE = travel_money.PRICE
 CJK = re.compile(r"[一-鿿]")
+# Admission only: 「免費停車」「免費 Wi-Fi」 on a paid hotel's page say nothing (shared by trip-cost.py & places.py).
+FREE = re.compile(r"免費入園|免費參觀|免費開放|免費入場|免門票|免收費|不收費|不需門票|無需門票|免入園費"
+                  r"|(門票|入園|入場|參觀)[^。\n]{0,6}免費")
 
 
 def price_lines(text, headings=(), limit=40):
@@ -421,11 +424,6 @@ def known_pages(hermes_root, near, limit=5):
             seen.add(page_key(url))
             urls.append(url)
     return urls[:limit]
-
-
-def price_unit(text, pattern):
-    """What the page says the price is for, right next to it: 「1小時」, 「人」, or 「起價」; else None."""
-    return price_details(text, pattern)["unit"]
 
 
 def details_shown(source, pattern, hermes_root=HERMES_ROOT, now=None):
