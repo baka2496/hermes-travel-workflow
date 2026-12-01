@@ -522,6 +522,16 @@ def _baggage_label(status):
     }.get(status, "行李未確認")
 
 
+def _rank_overseas_hotels(parsed, *, top=2, show_unconfirmed=True):
+    """Filter wrong-country hotels and prioritize confirmed room types (shared by card + multi-city compare)."""
+    city = parsed.get("city") or ""
+    hotels = [h for h in parsed.get("hotels", []) if not is_wrong_country_overseas_hotel(city, h)]
+    confirmed = [h for h in hotels if h.get("room_confirmed")]
+    if show_unconfirmed:
+        return (confirmed + [h for h in hotels if not h.get("room_confirmed")])[:max(1, top)]
+    return confirmed[:max(1, top)]
+
+
 def format_overseas_card(parsed, budget=None, top=2, calendar_note=None, show_unconfirmed=True):
     """Render a deterministic, phone-ready Telegram message (<= 14 phone lines) from parsed data."""
     city = parsed["city"]
@@ -546,13 +556,7 @@ def format_overseas_card(parsed, budget=None, top=2, calendar_note=None, show_un
         per_flight += fl["bag_estimate_per_person"]
     total_flight = per_flight * guests if per_flight else None
 
-    # Prefer hotels with confirmed room types; when show_unconfirmed is False, drop unconfirmed-room hotels
-    hotels = [h for h in parsed["hotels"] if not is_wrong_country_overseas_hotel(city, h)]
-    confirmed_hotels = [h for h in hotels if h.get("room_confirmed")]
-    if show_unconfirmed:
-        ranked = (confirmed_hotels + [h for h in hotels if not h.get("room_confirmed")])[:max(1, top)]
-    else:
-        ranked = confirmed_hotels[:max(1, top)]
+    ranked = _rank_overseas_hotels(parsed, top=top, show_unconfirmed=show_unconfirmed)
 
     lines = [header]
     if calendar_note:
@@ -669,49 +673,144 @@ def owner_quoted_budget(prefs):
     return None
 
 
+JAPAN_COMPARE_CITIES = ("福岡", "大阪", "沖繩", "東京")
+
+
+def resolve_overseas_cities(city_arg):
+    """Expand '日本' or comma/slash/pause-separated city lists into a deduplicated list of cities."""
+    raw = (city_arg or "").strip()
+    if raw in ("日本", "Japan", "japan", "JP", "jp"):
+        return list(JAPAN_COMPARE_CITIES)
+    parts = [p.strip() for p in re.split(r"[,，、/]+", raw) if p.strip()]
+    seen, out = set(), []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out or [raw]
+
+
+def _overseas_best_total(parsed, show_unconfirmed=True):
+    """Return cheapest confirmed-room flight + hotel combined total for multi-city comparison, or None."""
+    ranked = _rank_overseas_hotels(parsed, top=1, show_unconfirmed=False)
+    if ranked and ranked[0].get("combined_total"):
+        return ranked[0]["combined_total"]
+    return None
+
+
+def format_compare_line(city_results, show_unconfirmed=True):
+    """Render a compact 1-line NT$-difference comparison footer across compared cities."""
+    priced = [(c, t) for c, t, _ in city_results if t is not None]
+    unpriced = [c for c, t, _ in city_results if t is None]
+    if not priced:
+        names = "、".join(c for c, _, _ in city_results)
+        return f"📊 比價：{names} 皆未確認" if names else ""
+    winner_city, winner_total = priced[0]
+    suffix = "（最便宜）" if len(priced) >= 2 else ""
+    parts = [f"{winner_city} {money(winner_total)}{suffix}"]
+    for city, total in priced[1:]:
+        diff = total - winner_total
+        parts.append(f"{city} 同價" if diff == 0 else f"{city} 貴 {money(diff)}")
+    if unpriced:
+        parts.append(f"{'、'.join(unpriced)} 未確認")
+    return "📊 比價：" + "｜".join(parts)
+
+
+def _fetch_one_overseas_city(cmd_prefix, cwd, city, outbound, ret, guests, timeout=300):
+    env = {**os.environ, "NODE_OPTIONS": "--disable-warning=ExperimentalWarning"}
+    proc = subprocess.run(
+        [*cmd_prefix, "plan", city, outbound, ret, str(guests)],
+        cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=env, timeout=timeout,
+    )
+    raw_text = (proc.stdout or "") + ("\n" + proc.stderr if proc.returncode else "")
+    return proc.returncode, raw_text
+
+
 def cmd_overseas(args):
     root = Path(args.hermes_root or default_hermes_root())
     prefs = read_json_safe(root / "shared" / "travel-workflow" / "preferences.json")
     guests = args.guests or default_guests(prefs)
     budget = args.budget if args.budget is not None else owner_quoted_budget(prefs)
     show_unconfirmed = prefs.get("show_unconfirmed", True) is not False
+    cities = resolve_overseas_cities(args.city)
 
-    if args.raw_output:
-        raw_text = Path(args.raw_output).read_text(encoding="utf-8")
-        cal_note = None
+    if len(cities) == 1:
+        city = cities[0]
+        if args.raw_output:
+            raw_text = Path(args.raw_output).read_text(encoding="utf-8")
+            cal_note = None
+        else:
+            cmd_prefix, cwd = resolve_scanner_cmd(root)
+            if not cmd_prefix:
+                print("找不到機票住宿掃描器（trip-bot 或 scanner/）；請先安裝 scanner 相依套件。", file=sys.stderr)
+                return 1
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cal_future = pool.submit(check_calendar_conflict, args.outbound, args.ret, root)
+                rc, raw_text = _fetch_one_overseas_city(cmd_prefix, cwd, city, args.outbound, args.ret, guests)
+                cal_note = cal_future.result()
+            if rc != 0 and "Google 暫時限流" not in raw_text and "這次沒讀到航班" not in raw_text:
+                print(f"掃描器執行失敗（exit {rc}）：{raw_text.strip()[:300]}", file=sys.stderr)
+                return 1
+        parsed = parse_deals_plan(raw_text, city, args.outbound, args.ret, guests)
+        compare_line = ""
+        comparison_json = None
     else:
-        cmd_prefix, cwd = resolve_scanner_cmd(root)
-        if not cmd_prefix:
-            print("找不到機票住宿掃描器（trip-bot 或 scanner/）；請先安裝 scanner 相依套件。", file=sys.stderr)
-            return 1
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            cal_future = pool.submit(check_calendar_conflict, args.outbound, args.ret, root)
-            env = {**os.environ, "NODE_OPTIONS": "--disable-warning=ExperimentalWarning"}
-            proc = subprocess.run(
-                [*cmd_prefix, "plan", args.city, args.outbound, args.ret, str(guests)],
-                cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                env=env, timeout=300,
-            )
-            cal_note = cal_future.result()
-        raw_text = (proc.stdout or "") + ("\n" + proc.stderr if proc.returncode else "")
-        if proc.returncode != 0 and "Google 暫時限流" not in raw_text and "這次沒讀到航班" not in raw_text:
-            print(f"掃描器執行失敗（exit {proc.returncode}）：{raw_text.strip()[:300]}", file=sys.stderr)
-            return 1
+        city_raws = {}
+        if args.raw_output:
+            raw_paths = [p.strip() for p in str(args.raw_output).split(",") if p.strip()]
+            if len(raw_paths) != len(cities):
+                print(f"--raw-output 檔案數（{len(raw_paths)}）與城市數（{len(cities)}）不符。", file=sys.stderr)
+                return 1
+            for c, p in zip(cities, raw_paths):
+                city_raws[c] = Path(p).read_text(encoding="utf-8")
+            cal_note = None
+        else:
+            cmd_prefix, cwd = resolve_scanner_cmd(root)
+            if not cmd_prefix:
+                print("找不到機票住宿掃描器（trip-bot 或 scanner/）；請先安裝 scanner 相依套件。", file=sys.stderr)
+                return 1
+            cal_note = check_calendar_conflict(args.outbound, args.ret, root)
+            # Run sequentially to avoid shared browser lock and Google Flights concurrent rate-limiting
+            for c in cities:
+                try:
+                    rc, txt = _fetch_one_overseas_city(cmd_prefix, cwd, c, args.outbound, args.ret, guests, 150)
+                    if rc != 0 and "Google 暫時限流" not in txt and "這次沒讀到航班" not in txt:
+                        print(f"[{c}] 掃描器執行失敗（exit {rc}）：{txt.strip()[:160]}", file=sys.stderr)
+                    city_raws[c] = txt
+                except Exception as exc:
+                    print(f"[{c}] 查詢逾時或失敗：{exc}", file=sys.stderr)
+                    city_raws[c] = f"這次沒讀到航班：{exc}"
+        city_results = []
+        for c in cities:
+            p = parse_deals_plan(city_raws.get(c, ""), c, args.outbound, args.ret, guests)
+            city_results.append((c, _overseas_best_total(p, show_unconfirmed=show_unconfirmed), p))
+        city_results.sort(key=lambda row: (row[1] is None, row[1] if row[1] is not None else 0))
+        parsed = city_results[0][2]
+        compare_line = format_compare_line(city_results, show_unconfirmed=show_unconfirmed)
+        comparison_json = [{"city": c, "total": t} for c, t, _ in city_results]
 
-    parsed = parse_deals_plan(raw_text, args.city, args.outbound, args.ret, guests)
     phone_check = load_module("phone_check", "phone-check.py")
-    message = format_overseas_card(parsed, budget=budget, top=args.top, calendar_note=cal_note, show_unconfirmed=show_unconfirmed)
+
+    def _render(top_n):
+        body = format_overseas_card(parsed, budget=budget, top=top_n, calendar_note=cal_note, show_unconfirmed=show_unconfirmed)
+        return f"{body}\n{compare_line}" if compare_line else body
+
+    message = _render(args.top)
     report = phone_check.check(message)
     # Auto-trim to 1 hotel if 2 hotels pushed past the 14-line phone limit or 1150-char raw Markdown budget
     if (report["problems"] and args.top > 1 and any(p.get("kind") == "too_long" for p in report["problems"])) \
             or (len(message) > 1150 and args.top > 1):
-        shorter = format_overseas_card(parsed, budget=budget, top=1, calendar_note=cal_note, show_unconfirmed=show_unconfirmed)
+        shorter = _render(1)
         shorter_report = phone_check.check(shorter)
         if not shorter_report["problems"]:
             message, report = shorter, shorter_report
 
     if args.json:
-        print(json.dumps({"parsed": parsed, "message": message, "phone_check": report}, ensure_ascii=False, indent=2))
+        payload = {"parsed": parsed, "message": message, "phone_check": report}
+        if comparison_json is not None:
+            payload["comparison"] = comparison_json
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if not report["problems"] else 1
     if report["problems"]:
         for p in report["problems"]:
