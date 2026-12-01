@@ -837,6 +837,7 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(jproc.returncode, 0, jproc.stderr)
         data = json.loads(jproc.stdout)
+        self.assertEqual(data["phone_check"]["problems"], [])
         self.assertEqual(
             data["comparison"],
             [
@@ -846,6 +847,18 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
                 {"city": "東京", "total": None},
             ],
         )
+
+        # When all cities are rate-limited / unconfirmed, compare line explicitly states all cities are unconfirmed
+        all_unconf = subprocess.run(
+            [
+                sys.executable, str(TRAVEL), "overseas", "日本", "2027-01-18", "2027-01-22",
+                "--guests", "2", "--hermes-root", str(d),
+                "--raw-output", f"{f_tyo},{f_tyo},{f_tyo},{f_tyo}",
+            ],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(all_unconf.returncode, 0, all_unconf.stderr)
+        self.assertIn("📊 比價：福岡、大阪、沖繩、東京 皆未確認", all_unconf.stdout)
 
 
 if __name__ == "__main__":

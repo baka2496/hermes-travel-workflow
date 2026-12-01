@@ -522,6 +522,16 @@ def _baggage_label(status):
     }.get(status, "行李未確認")
 
 
+def _rank_overseas_hotels(parsed, *, top=2, show_unconfirmed=True):
+    """Filter wrong-country hotels and prioritize confirmed room types (shared by card + multi-city compare)."""
+    city = parsed.get("city") or ""
+    hotels = [h for h in parsed.get("hotels", []) if not is_wrong_country_overseas_hotel(city, h)]
+    confirmed = [h for h in hotels if h.get("room_confirmed")]
+    if show_unconfirmed:
+        return (confirmed + [h for h in hotels if not h.get("room_confirmed")])[:max(1, top)]
+    return confirmed[:max(1, top)]
+
+
 def format_overseas_card(parsed, budget=None, top=2, calendar_note=None, show_unconfirmed=True):
     """Render a deterministic, phone-ready Telegram message (<= 14 phone lines) from parsed data."""
     city = parsed["city"]
@@ -546,13 +556,7 @@ def format_overseas_card(parsed, budget=None, top=2, calendar_note=None, show_un
         per_flight += fl["bag_estimate_per_person"]
     total_flight = per_flight * guests if per_flight else None
 
-    # Prefer hotels with confirmed room types; when show_unconfirmed is False, drop unconfirmed-room hotels
-    hotels = [h for h in parsed["hotels"] if not is_wrong_country_overseas_hotel(city, h)]
-    confirmed_hotels = [h for h in hotels if h.get("room_confirmed")]
-    if show_unconfirmed:
-        ranked = (confirmed_hotels + [h for h in hotels if not h.get("room_confirmed")])[:max(1, top)]
-    else:
-        ranked = confirmed_hotels[:max(1, top)]
+    ranked = _rank_overseas_hotels(parsed, top=top, show_unconfirmed=show_unconfirmed)
 
     lines = [header]
     if calendar_note:
@@ -687,11 +691,8 @@ def resolve_overseas_cities(city_arg):
 
 
 def _overseas_best_total(parsed, show_unconfirmed=True):
-    """Return cheapest verified flight + hotel combined total matching format_overseas_card, or None."""
-    city = parsed.get("city") or ""
-    hotels = [h for h in parsed.get("hotels", []) if not is_wrong_country_overseas_hotel(city, h)]
-    confirmed = [h for h in hotels if h.get("room_confirmed")]
-    ranked = confirmed + ([h for h in hotels if not h.get("room_confirmed")] if show_unconfirmed else [])
+    """Return cheapest confirmed-room flight + hotel combined total for multi-city comparison, or None."""
+    ranked = _rank_overseas_hotels(parsed, top=1, show_unconfirmed=False)
     if ranked and ranked[0].get("combined_total"):
         return ranked[0]["combined_total"]
     return None
@@ -700,26 +701,27 @@ def _overseas_best_total(parsed, show_unconfirmed=True):
 def format_compare_line(city_results, show_unconfirmed=True):
     """Render a compact 1-line NT$-difference comparison footer across compared cities."""
     priced = [(c, t) for c, t, _ in city_results if t is not None]
+    unpriced = [c for c, t, _ in city_results if t is None]
     if not priced:
-        return ""
+        names = "、".join(c for c, _, _ in city_results)
+        return f"📊 比價：{names} 皆未確認" if names else ""
     winner_city, winner_total = priced[0]
-    parts = [f"{winner_city} {money(winner_total)}（最便宜）"]
+    suffix = "（最便宜）" if len(priced) >= 2 else ""
+    parts = [f"{winner_city} {money(winner_total)}{suffix}"]
     for city, total in priced[1:]:
         diff = total - winner_total
         parts.append(f"{city} 同價" if diff == 0 else f"{city} 貴 {money(diff)}")
-    if show_unconfirmed:
-        for city, total, _ in city_results:
-            if total is None:
-                parts.append(f"{city} 未確認")
+    if unpriced:
+        parts.append(f"{'、'.join(unpriced)} 未確認")
     return "📊 比價：" + "｜".join(parts)
 
 
-def _fetch_one_overseas_city(cmd_prefix, cwd, city, outbound, ret, guests):
+def _fetch_one_overseas_city(cmd_prefix, cwd, city, outbound, ret, guests, timeout=300):
     env = {**os.environ, "NODE_OPTIONS": "--disable-warning=ExperimentalWarning"}
     proc = subprocess.run(
         [*cmd_prefix, "plan", city, outbound, ret, str(guests)],
         cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env=env, timeout=300,
+        env=env, timeout=timeout,
     )
     raw_text = (proc.stdout or "") + ("\n" + proc.stderr if proc.returncode else "")
     return proc.returncode, raw_text
@@ -768,19 +770,17 @@ def cmd_overseas(args):
             if not cmd_prefix:
                 print("找不到機票住宿掃描器（trip-bot 或 scanner/）；請先安裝 scanner 相依套件。", file=sys.stderr)
                 return 1
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                cal_future = pool.submit(check_calendar_conflict, args.outbound, args.ret, root)
-                futures = {
-                    c: pool.submit(_fetch_one_overseas_city, cmd_prefix, cwd, c, args.outbound, args.ret, guests)
-                    for c in cities
-                }
-                for c, fut in futures.items():
-                    try:
-                        _rc, txt = fut.result()
-                        city_raws[c] = txt
-                    except Exception as exc:
-                        city_raws[c] = f"這次沒讀到航班：{exc}"
-                cal_note = cal_future.result()
+            cal_note = check_calendar_conflict(args.outbound, args.ret, root)
+            # Run sequentially to avoid shared browser lock and Google Flights concurrent rate-limiting
+            for c in cities:
+                try:
+                    rc, txt = _fetch_one_overseas_city(cmd_prefix, cwd, c, args.outbound, args.ret, guests, 150)
+                    if rc != 0 and "Google 暫時限流" not in txt and "這次沒讀到航班" not in txt:
+                        print(f"[{c}] 掃描器執行失敗（exit {rc}）：{txt.strip()[:160]}", file=sys.stderr)
+                    city_raws[c] = txt
+                except Exception as exc:
+                    print(f"[{c}] 查詢逾時或失敗：{exc}", file=sys.stderr)
+                    city_raws[c] = f"這次沒讀到航班：{exc}"
         city_results = []
         for c in cities:
             p = parse_deals_plan(city_raws.get(c, ""), c, args.outbound, args.ret, guests)
