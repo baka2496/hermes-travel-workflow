@@ -32,10 +32,19 @@ import sys
 HERE = Path(__file__).resolve().parent
 
 
+_MOD_CACHE = {}
+
+
 def load_module(name, filename):
+    mod = _MOD_CACHE.get(filename)
+    if mod is not None:
+        return mod
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
     spec = importlib.util.spec_from_file_location(name, HERE / filename)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _MOD_CACHE[filename] = module
     return module
 
 

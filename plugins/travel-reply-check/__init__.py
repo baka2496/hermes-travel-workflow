@@ -472,12 +472,7 @@ BUDGET_RECORD_PROBLEM = ("preferences.json 的 budget 只能記使用者這次�
 
 
 def owner_preferences(home):
-    for root in (Path(home), Path(home).parent.parent):
-        try:
-            return json.loads((root / "shared" / "travel-workflow" / PREFERENCES).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            continue
-    return None
+    return sessions.read_preferences(home)
 
 
 def written_preferences(tool_name, args, path):
@@ -1081,15 +1076,8 @@ UNSURE_LINE = re.compile(rf"未確認|待確認|估算|未取得|約\s*{money.CU
 
 
 def confirmed_only(home):
-    home = Path(home)
-    for root in (home, home.parent.parent):
-        path = root / "shared" / "travel-workflow" / "preferences.json"
-        try:
-            prefs = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            continue
-        return isinstance(prefs, dict) and prefs.get("show_unconfirmed") is False
-    return False
+    prefs = sessions.read_preferences(home)
+    return isinstance(prefs, dict) and prefs.get("show_unconfirmed") is False
 
 
 

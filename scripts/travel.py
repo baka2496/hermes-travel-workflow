@@ -33,13 +33,20 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
 
 
+_MOD_CACHE = {}
+
+
 def load_module(name, filename):
+    mod = _MOD_CACHE.get(filename)
+    if mod is not None:
+        return mod
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
     path = HERE / filename
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _MOD_CACHE[filename] = module
     return module
 
 
@@ -373,21 +380,26 @@ BOOKING_KEEP_KEYS = {
 }
 
 
+def _unwrap_google_clk(url):
+    """If url is a Google Hotels /travel/lodging/clk wrapper, return (target_url, urlsplit(target_url))."""
+    u = url.strip()
+    parts = urlsplit(u)
+    if "google." in parts.netloc.lower() and "/travel/lodging/clk" in parts.path:
+        q = dict(parse_qsl(parts.query, keep_blank_values=False))
+        target = q.get("pcurl") or q.get("url")
+        if target and target.startswith(("http://", "https://")):
+            return target, urlsplit(target)
+    return u, parts
+
+
 def clean_booking_url(url):
     """Unwrap Google lodging/clk click trackers and strip ad tracking params so Markdown cards stay concise."""
     if not url or not isinstance(url, str):
         return url
     u = url.strip()
     try:
-        parts = urlsplit(u)
-        # 1. Unwrap Google Hotels click-redirect wrappers (?pc=...&pcurl=https://...)
-        if "google." in parts.netloc.lower() and "/travel/lodging/clk" in parts.path:
-            q = dict(parse_qsl(parts.query, keep_blank_values=False))
-            target = q.get("pcurl") or q.get("url")
-            if target and target.startswith(("http://", "https://")):
-                u = target
-                parts = urlsplit(u)
-        # 2. Strip tracking bloat while keeping all functional flight/hotel booking params
+        u, parts = _unwrap_google_clk(u)
+        # Strip tracking bloat while keeping all functional flight/hotel booking params
         q_pairs = parse_qsl(parts.query, keep_blank_values=False)
         if not q_pairs:
             return u
@@ -436,13 +448,7 @@ def _unwrap_hotel_url(url):
     if not url or not isinstance(url, str):
         return None
     try:
-        parts = urlsplit(url.strip())
-        if "google." in parts.netloc.lower() and "/travel/lodging/clk" in parts.path:
-            q = dict(parse_qsl(parts.query, keep_blank_values=False))
-            target = q.get("pcurl") or q.get("url")
-            if target and target.startswith(("http://", "https://")):
-                parts = urlsplit(target)
-        return parts
+        return _unwrap_google_clk(url)[1]
     except ValueError:
         return None
 
@@ -1027,7 +1033,7 @@ def _is_subitem_or_noise(line):
 
 
 def _in_month_range(month, start_m, end_m):
-    return start_m <= month <= end_m if start_m <= end_m else (month >= start_m or month <= end_m)
+    return load_module("page_evidence", "page_evidence.py").in_months(month, (start_m, end_m))
 
 
 def _explicit_month_ranges(line):

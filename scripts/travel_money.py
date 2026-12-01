@@ -42,7 +42,6 @@ CN_VALUE = {"零": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5
 CN_UNITS = {"十": 10, "百": 100, "千": 1000, "k": 1000, "K": 1000, "萬": 10000}
 # What follows a count, not an amount: 「4萬 2人」 is NT$40,000 and two people (Antigravity's review of 0783149).
 COUNT_WORDS = "人天夜位間個晚月日號點"
-COUNTED = COUNT_WORDS + "/:"
 NUMBER = re.compile(rf"[\d.,{CN_DIGITS}十百千萬kK]+")
 
 
