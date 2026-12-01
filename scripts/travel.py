@@ -690,8 +690,9 @@ def default_trip_bot_db(root):
     return Path(root) / "profiles" / "trip" / "projects" / "trip-bot" / "data" / "trip-bot.db"
 
 
-def query_japan_sql_rankings(db_path, *, nights=4, max_age_hours=72):
-    """Rank all Japanese cities in trip-bot.db by cheapest recent direct round-trip flight price.
+def query_japan_sql_rankings(db_path, *, nights=4, outbound=None, max_age_hours=72):
+    """Rank all scanned Japanese cities in trip-bot.db by cheapest recent direct round-trip flight price.
+    Prefers observations matching tripLength and within ±14 days of outbound when available.
     Returns (total_cities_count, [(en_city, zh_city, min_price_int), ...])."""
     import sqlite3
     path = Path(db_path)
@@ -699,18 +700,17 @@ def query_japan_sql_rankings(db_path, *, nights=4, max_age_hours=72):
         return 0, []
     preferred_len = "weekend" if nights <= 4 else ("week" if nights <= 9 else "two_weeks")
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=max_age_hours)).strftime("%Y-%m-%dT%H:%M:%S")
+    target_date = dt.date.fromisoformat(outbound) if outbound else None
     try:
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
         try:
-            # Prefer watches matching requested trip length; fall back to all active Japan watches
             rows = con.execute(
                 """
-                SELECT o.city, MIN(o.price) AS min_price, w.tripLength
+                SELECT o.city, o.price, w.tripLength, o.outboundDate
                 FROM observations o
                 JOIN watches w ON o.watchId = w.id
                 WHERE w.regionLabel = '日本' AND w.active = 1
                   AND o.stops = 0 AND o.scannedAt >= ?
-                GROUP BY o.city, w.tripLength
                 """,
                 (cutoff,),
             ).fetchall()
@@ -721,21 +721,29 @@ def query_japan_sql_rankings(db_path, *, nights=4, max_age_hours=72):
     if not rows:
         return 0, []
     all_cities = set()
-    preferred = {}
-    fallback = {}
-    for city_en, price, tlen in rows:
+    near_pref, pref, fallback = {}, {}, {}
+    for city_en, price, tlen, ob_str in rows:
         if not city_en or price is None:
             continue
         p_int = int(round(float(price)))
         if p_int <= 0:
             continue
         all_cities.add(city_en)
+        is_near = False
+        if target_date and ob_str:
+            try:
+                is_near = abs((dt.date.fromisoformat(str(ob_str)[:10]) - target_date).days) <= 14
+            except ValueError:
+                is_near = False
+        if is_near and tlen == preferred_len:
+            if city_en not in near_pref or p_int < near_pref[city_en]:
+                near_pref[city_en] = p_int
         if tlen == preferred_len:
-            if city_en not in preferred or p_int < preferred[city_en]:
-                preferred[city_en] = p_int
+            if city_en not in pref or p_int < pref[city_en]:
+                pref[city_en] = p_int
         if city_en not in fallback or p_int < fallback[city_en]:
             fallback[city_en] = p_int
-    merged = {c: preferred.get(c, fallback[c]) for c in all_cities}
+    merged = {c: near_pref.get(c, pref.get(c, fallback[c])) for c in all_cities}
     ranked = sorted(
         [(c, JAPAN_CITY_ZH.get(c, c), p) for c, p in merged.items()],
         key=lambda row: (row[2], row[1]),
@@ -744,7 +752,7 @@ def query_japan_sql_rankings(db_path, *, nights=4, max_age_hours=72):
 
 
 def format_sql_japan_line(total_cities, sql_ranked, *, max_show=3):
-    """Render a compact 2-line SQL flight benchmark footer (phone-width safe) across all scanned Japan cities."""
+    """Render a compact 2-line SQL flight benchmark footer (phone-width safe) across scanned Japan cities."""
     if not sql_ranked:
         return ""
     top_rows = sql_ranked[:max_show]
@@ -753,7 +761,7 @@ def format_sql_japan_line(total_cities, sql_ranked, *, max_show=3):
     for _, zh, price in top_rows[1:]:
         diff = price - first_price
         parts.append(f"{zh} 同價" if diff == 0 else f"{zh} 貴 {money(diff)}")
-    return f"📊 全日本 {total_cities} 城機票參考（每人）\n• " + "｜".join(parts)
+    return f"📊 已掃 {total_cities} 城近期機票參考（每人）\n• " + "｜".join(parts)
 
 
 def resolve_overseas_cities(city_arg):
@@ -819,7 +827,7 @@ def cmd_overseas(args):
 
     if is_japan_auto and not args.raw_output:
         nights = max(1, (dt.date.fromisoformat(args.ret) - dt.date.fromisoformat(args.outbound)).days)
-        total_sql_cities, sql_ranked = query_japan_sql_rankings(trip_db, nights=nights)
+        total_sql_cities, sql_ranked = query_japan_sql_rankings(trip_db, nights=nights, outbound=args.outbound)
     else:
         total_sql_cities, sql_ranked = 0, []
 

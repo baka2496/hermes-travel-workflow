@@ -890,14 +890,43 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         con.commit()
         con.close()
 
-        total, ranked = travel.query_japan_sql_rankings(db_path, nights=4)
+        total, ranked = travel.query_japan_sql_rankings(db_path, nights=4, outbound="2027-01-18")
         self.assertEqual(total, 4)
         self.assertEqual(
             ranked,
             [("Okinawa", "沖繩", 5115), ("Fukuoka", "福岡", 7063), ("Osaka", "大阪", 7924), ("Tokyo", "東京", 9010)],
         )
         line = travel.format_sql_japan_line(total, ranked)
-        self.assertEqual(line, "📊 全日本 4 城機票參考（每人）\n• 沖繩 NT$5,115｜福岡 貴 NT$1,948｜大阪 貴 NT$2,809")
+        self.assertEqual(line, "📊 已掃 4 城近期機票參考（每人）\n• 沖繩 NT$5,115｜福岡 貴 NT$1,948｜大阪 貴 NT$2,809")
+
+        # Integration test of cmd_overseas SQL-first flow: #1 Okinawa unconfirmed -> falls back to #2 Fukuoka
+        from unittest import mock
+        import io
+        import contextlib
+        shared = d / "shared" / "travel-workflow"
+        shared.mkdir(parents=True)
+        (shared / "preferences.json").write_text(json.dumps({"traveler_count": 2}, ensure_ascii=False), encoding="utf-8")
+
+        def fake_fetch(_prefix, _cwd, city_en, _ob, _ret, _guests, _timeout=180):
+            if city_en == "Okinawa":
+                return 0, "Google 暫時限流，這次沒讀到航班。"
+            return 0, SAMPLE_FULL_SERVICE
+
+        buf = io.StringIO()
+        with mock.patch.object(travel, "resolve_scanner_cmd", return_value=(["node", "cli.js"], d)), \
+             mock.patch.object(travel, "check_calendar_conflict", return_value=None), \
+             mock.patch.object(travel, "_fetch_one_overseas_city", side_effect=fake_fetch), \
+             contextlib.redirect_stdout(buf):
+            rc = travel.main(["overseas", "日本", "2027-01-18", "2027-01-22", "--guests", "2", "--hermes-root", str(d), "--trip-db", str(db_path), "--json"])
+        self.assertEqual(rc, 0)
+        res = json.loads(buf.getvalue())
+        self.assertEqual(res["comparison"]["source"], "trip_bot_sql")
+        self.assertEqual(res["comparison"]["live_checked"], [
+            {"city": "沖繩", "live_total": None},
+            {"city": "福岡", "live_total": 35468},
+        ])
+        self.assertIn("已掃 4 城近期機票參考", res["message"])
+        self.assertEqual(res["phone_check"]["problems"], [])
 
 
 if __name__ == "__main__":
