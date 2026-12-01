@@ -674,6 +674,86 @@ def owner_quoted_budget(prefs):
 
 
 JAPAN_COMPARE_CITIES = ("福岡", "大阪", "沖繩", "東京")
+JAPAN_CITY_ZH = {
+    "Okinawa": "沖繩", "Naha": "那霸", "Ishigaki": "石垣島", "Miyakojima": "宮古島",
+    "Fukuoka": "福岡", "Saga": "佐賀", "Miyazaki": "宮崎", "Oita": "大分",
+    "Kumamoto": "熊本", "Kagoshima": "鹿兒島", "Nagasaki": "長崎", "Kitakyushu": "北九州",
+    "Osaka": "大阪", "Kyoto": "京都", "Kobe": "神戶", "Okayama": "岡山", "Hiroshima": "廣島",
+    "Takamatsu": "高松", "Matsuyama": "松山", "Kochi": "高知", "Tokushima": "德島",
+    "Tokyo": "東京", "Nagoya": "名古屋", "Shizuoka": "靜岡", "Niigata": "新潟", "Toyama": "富山",
+    "Sendai": "仙台", "Akita": "秋田", "Fukushima": "福島", "Aomori": "青森", "Yamagata": "山形",
+    "Sapporo": "札幌", "Hakodate": "函館", "Asahikawa": "旭川", "Kushiro": "釧路", "Obihiro": "帶廣",
+}
+
+
+def default_trip_bot_db(root):
+    return Path(root) / "profiles" / "trip" / "projects" / "trip-bot" / "data" / "trip-bot.db"
+
+
+def query_japan_sql_rankings(db_path, *, nights=4, max_age_hours=72):
+    """Rank all Japanese cities in trip-bot.db by cheapest recent direct round-trip flight price.
+    Returns (total_cities_count, [(en_city, zh_city, min_price_int), ...])."""
+    import sqlite3
+    path = Path(db_path)
+    if not path.is_file():
+        return 0, []
+    preferred_len = "weekend" if nights <= 4 else ("week" if nights <= 9 else "two_weeks")
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=max_age_hours)).strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            # Prefer watches matching requested trip length; fall back to all active Japan watches
+            rows = con.execute(
+                """
+                SELECT o.city, MIN(o.price) AS min_price, w.tripLength
+                FROM observations o
+                JOIN watches w ON o.watchId = w.id
+                WHERE w.regionLabel = '日本' AND w.active = 1
+                  AND o.stops = 0 AND o.scannedAt >= ?
+                GROUP BY o.city, w.tripLength
+                """,
+                (cutoff,),
+            ).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return 0, []
+    if not rows:
+        return 0, []
+    all_cities = set()
+    preferred = {}
+    fallback = {}
+    for city_en, price, tlen in rows:
+        if not city_en or price is None:
+            continue
+        p_int = int(round(float(price)))
+        if p_int <= 0:
+            continue
+        all_cities.add(city_en)
+        if tlen == preferred_len:
+            if city_en not in preferred or p_int < preferred[city_en]:
+                preferred[city_en] = p_int
+        if city_en not in fallback or p_int < fallback[city_en]:
+            fallback[city_en] = p_int
+    merged = {c: preferred.get(c, fallback[c]) for c in all_cities}
+    ranked = sorted(
+        [(c, JAPAN_CITY_ZH.get(c, c), p) for c, p in merged.items()],
+        key=lambda row: (row[2], row[1]),
+    )
+    return len(all_cities), ranked
+
+
+def format_sql_japan_line(total_cities, sql_ranked, *, max_show=3):
+    """Render a compact 2-line SQL flight benchmark footer (phone-width safe) across all scanned Japan cities."""
+    if not sql_ranked:
+        return ""
+    top_rows = sql_ranked[:max_show]
+    _, first_zh, first_price = top_rows[0]
+    parts = [f"{first_zh} {money(first_price)}"]
+    for _, zh, price in top_rows[1:]:
+        diff = price - first_price
+        parts.append(f"{zh} 同價" if diff == 0 else f"{zh} 貴 {money(diff)}")
+    return f"📊 全日本 {total_cities} 城機票參考（每人）\n• " + "｜".join(parts)
 
 
 def resolve_overseas_cities(city_arg):
@@ -734,8 +814,50 @@ def cmd_overseas(args):
     budget = args.budget if args.budget is not None else owner_quoted_budget(prefs)
     show_unconfirmed = prefs.get("show_unconfirmed", True) is not False
     cities = resolve_overseas_cities(args.city)
+    is_japan_auto = (args.city or "").strip() in ("日本", "Japan", "japan", "JP", "jp")
+    trip_db = Path(args.trip_db) if getattr(args, "trip_db", None) else default_trip_bot_db(root)
 
-    if len(cities) == 1:
+    if is_japan_auto and not args.raw_output:
+        nights = max(1, (dt.date.fromisoformat(args.ret) - dt.date.fromisoformat(args.outbound)).days)
+        total_sql_cities, sql_ranked = query_japan_sql_rankings(trip_db, nights=nights)
+    else:
+        total_sql_cities, sql_ranked = 0, []
+
+    if is_japan_auto and sql_ranked and not args.raw_output:
+        cmd_prefix, cwd = resolve_scanner_cmd(root)
+        if not cmd_prefix:
+            print("找不到機票住宿掃描器（trip-bot 或 scanner/）；請先安裝 scanner 相依套件。", file=sys.stderr)
+            return 1
+        cal_note = check_calendar_conflict(args.outbound, args.ret, root)
+        # Live-verify starting from the cheapest SQL city; stop on first confirmed flight+hotel (max 3 tries)
+        winner_parsed = None
+        fallback_parsed = None
+        tried = []
+        for city_en, city_zh, _sql_p in sql_ranked[:3]:
+            try:
+                rc, txt = _fetch_one_overseas_city(cmd_prefix, cwd, city_en, args.outbound, args.ret, guests, 180)
+                if rc != 0 and "Google 暫時限流" not in txt and "這次沒讀到航班" not in txt:
+                    print(f"[{city_zh}] 掃描器執行失敗（exit {rc}）：{txt.strip()[:160]}", file=sys.stderr)
+            except Exception as exc:
+                print(f"[{city_zh}] 查詢逾時或失敗：{exc}", file=sys.stderr)
+                txt = "這次沒讀到航班：查詢逾時"
+            p = parse_deals_plan(txt, city_zh, args.outbound, args.ret, guests)
+            best_t = _overseas_best_total(p, show_unconfirmed=False)
+            tried.append({"city": city_zh, "live_total": best_t})
+            if fallback_parsed is None:
+                fallback_parsed = p
+            if best_t is not None:
+                winner_parsed = p
+                break
+        parsed = winner_parsed or fallback_parsed
+        compare_line = format_sql_japan_line(total_sql_cities, sql_ranked, max_show=3)
+        comparison_json = {
+            "source": "trip_bot_sql",
+            "total_cities": total_sql_cities,
+            "sql_top": [{"city": zh, "flight_per_person": pr} for _, zh, pr in sql_ranked[:8]],
+            "live_checked": tried,
+        }
+    elif len(cities) == 1:
         city = cities[0]
         if args.raw_output:
             raw_text = Path(args.raw_output).read_text(encoding="utf-8")
@@ -1370,6 +1492,7 @@ def main(argv=None):
     ov.add_argument("--top", type=int, default=2, help="number of top hotels to show (default 2)")
     ov.add_argument("--json", action="store_true", help="output structured JSON")
     ov.add_argument("--hermes-root", help=argparse.SUPPRESS)
+    ov.add_argument("--trip-db", help=argparse.SUPPRESS)  # deterministic SQL ranking tests
     ov.add_argument("--raw-output", help=argparse.SUPPRESS)  # deterministic tests
 
     loc = sub.add_parser("local", help="build 3 verified ready-to-book local packages in one step")

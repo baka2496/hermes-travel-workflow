@@ -860,6 +860,45 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         self.assertEqual(all_unconf.returncode, 0, all_unconf.stderr)
         self.assertIn("📊 比價：福岡、大阪、沖繩、東京 皆未確認", all_unconf.stdout)
 
+    def test_overseas_japan_sql_rankings_from_trip_bot_db(self):
+        import sqlite3
+        import datetime as dt
+        travel = load_travel()
+        d = Path(scratch.new_dir("trip-bot-sql"))
+        db_path = d / "trip-bot.db"
+        con = sqlite3.connect(str(db_path))
+        con.executescript("""
+            CREATE TABLE watches (id TEXT PRIMARY KEY, regionLabel TEXT, tripLength TEXT, active INTEGER);
+            CREATE TABLE observations (id INTEGER PRIMARY KEY, watchId TEXT, city TEXT, outboundDate TEXT, returnDate TEXT, stops INTEGER, price REAL, scannedAt TEXT);
+        """)
+        now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old_iso = "2020-01-01T00:00:00Z"
+        con.executemany("INSERT INTO watches VALUES (?, ?, ?, ?)", [
+            ("w_wknd", "日本", "weekend", 1),
+            ("w_week", "日本", "week", 1),
+            ("w_kr", "韓國", "weekend", 1),
+        ])
+        con.executemany("INSERT INTO observations (watchId, city, outboundDate, returnDate, stops, price, scannedAt) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            ("w_wknd", "Okinawa", "2027-01-18", "2027-01-22", 0, 5115, now_iso),
+            ("w_wknd", "Fukuoka", "2027-01-18", "2027-01-22", 0, 7063, now_iso),
+            ("w_wknd", "Osaka", "2027-01-18", "2027-01-22", 0, 7924, now_iso),
+            ("w_wknd", "Tokyo", "2027-01-18", "2027-01-22", 0, 9010, now_iso),
+            ("w_wknd", "Sapporo", "2027-01-18", "2027-01-22", 1, 3000, now_iso),   # stops=1 ignored
+            ("w_wknd", "Nagoya", "2027-01-18", "2027-01-22", 0, 2000, old_iso),    # stale ignored
+            ("w_kr", "Seoul", "2027-01-18", "2027-01-22", 0, 4000, now_iso),       # non-Japan ignored
+        ])
+        con.commit()
+        con.close()
+
+        total, ranked = travel.query_japan_sql_rankings(db_path, nights=4)
+        self.assertEqual(total, 4)
+        self.assertEqual(
+            ranked,
+            [("Okinawa", "沖繩", 5115), ("Fukuoka", "福岡", 7063), ("Osaka", "大阪", 7924), ("Tokyo", "東京", 9010)],
+        )
+        line = travel.format_sql_japan_line(total, ranked)
+        self.assertEqual(line, "📊 全日本 4 城機票參考（每人）\n• 沖繩 NT$5,115｜福岡 貴 NT$1,948｜大阪 貴 NT$2,809")
+
 
 if __name__ == "__main__":
     unittest.main()
