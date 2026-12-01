@@ -860,6 +860,74 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         self.assertEqual(all_unconf.returncode, 0, all_unconf.stderr)
         self.assertIn("📊 比價：福岡、大阪、沖繩、東京 皆未確認", all_unconf.stdout)
 
+    def test_overseas_japan_sql_rankings_from_trip_bot_db(self):
+        import sqlite3
+        import datetime as dt
+        travel = load_travel()
+        d = Path(scratch.new_dir("trip-bot-sql"))
+        db_path = d / "trip-bot.db"
+        con = sqlite3.connect(str(db_path))
+        con.executescript("""
+            CREATE TABLE watches (id TEXT PRIMARY KEY, regionLabel TEXT, tripLength TEXT, active INTEGER);
+            CREATE TABLE observations (id INTEGER PRIMARY KEY, watchId TEXT, city TEXT, outboundDate TEXT, returnDate TEXT, stops INTEGER, price REAL, scannedAt TEXT);
+        """)
+        now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old_iso = "2020-01-01T00:00:00Z"
+        con.executemany("INSERT INTO watches VALUES (?, ?, ?, ?)", [
+            ("w_wknd", "日本", "weekend", 1),
+            ("w_week", "日本", "week", 1),
+            ("w_kr", "韓國", "weekend", 1),
+        ])
+        con.executemany("INSERT INTO observations (watchId, city, outboundDate, returnDate, stops, price, scannedAt) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            ("w_wknd", "Okinawa", "2027-01-18", "2027-01-22", 0, 5115, now_iso),
+            ("w_wknd", "Fukuoka", "2027-01-18", "2027-01-22", 0, 7063, now_iso),
+            ("w_wknd", "Osaka", "2027-01-18", "2027-01-22", 0, 7924, now_iso),
+            ("w_wknd", "Tokyo", "2027-01-18", "2027-01-22", 0, 9010, now_iso),
+            ("w_wknd", "Sapporo", "2027-01-18", "2027-01-22", 1, 3000, now_iso),   # stops=1 ignored
+            ("w_wknd", "Nagoya", "2027-01-18", "2027-01-22", 0, 2000, old_iso),    # stale ignored
+            ("w_kr", "Seoul", "2027-01-18", "2027-01-22", 0, 4000, now_iso),       # non-Japan ignored
+        ])
+        con.commit()
+        con.close()
+
+        total, ranked = travel.query_japan_sql_rankings(db_path, nights=4, outbound="2027-01-18")
+        self.assertEqual(total, 4)
+        self.assertEqual(
+            ranked,
+            [("Okinawa", "沖繩", 5115), ("Fukuoka", "福岡", 7063), ("Osaka", "大阪", 7924), ("Tokyo", "東京", 9010)],
+        )
+        line = travel.format_sql_japan_line(total, ranked)
+        self.assertEqual(line, "📊 已掃 4 城近期機票參考（每人）\n• 沖繩 NT$5,115｜福岡 貴 NT$1,948｜大阪 貴 NT$2,809")
+
+        # Integration test of cmd_overseas SQL-first flow: #1 Okinawa unconfirmed -> falls back to #2 Fukuoka
+        from unittest import mock
+        import io
+        import contextlib
+        shared = d / "shared" / "travel-workflow"
+        shared.mkdir(parents=True)
+        (shared / "preferences.json").write_text(json.dumps({"traveler_count": 2}, ensure_ascii=False), encoding="utf-8")
+
+        def fake_fetch(_prefix, _cwd, city_en, _ob, _ret, _guests, _timeout=180):
+            if city_en == "Okinawa":
+                return 0, "Google 暫時限流，這次沒讀到航班。"
+            return 0, SAMPLE_FULL_SERVICE
+
+        buf = io.StringIO()
+        with mock.patch.object(travel, "resolve_scanner_cmd", return_value=(["node", "cli.js"], d)), \
+             mock.patch.object(travel, "check_calendar_conflict", return_value=None), \
+             mock.patch.object(travel, "_fetch_one_overseas_city", side_effect=fake_fetch), \
+             contextlib.redirect_stdout(buf):
+            rc = travel.main(["overseas", "日本", "2027-01-18", "2027-01-22", "--guests", "2", "--hermes-root", str(d), "--trip-db", str(db_path), "--json"])
+        self.assertEqual(rc, 0)
+        res = json.loads(buf.getvalue())
+        self.assertEqual(res["comparison"]["source"], "trip_bot_sql")
+        self.assertEqual(res["comparison"]["live_checked"], [
+            {"city": "沖繩", "live_total": None},
+            {"city": "福岡", "live_total": 35468},
+        ])
+        self.assertIn("已掃 4 城近期機票參考", res["message"])
+        self.assertEqual(res["phone_check"]["problems"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
