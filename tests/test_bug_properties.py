@@ -836,6 +836,17 @@ class PropEngineSelfTests(unittest.TestCase):
         with self.assertRaises(unittest.SkipTest):
             skipping_prop(self)
 
+    def test_forall_shrink_ignores_skipped_candidates(self):
+        @forall(trials=80, seed=1, x=integers(0, 200))
+        def prop_with_skip_in_shrink(case, x):
+            if x == 0:
+                case.skipTest("ignore zero during shrink")
+            case.assertLess(x, 10)
+
+        with self.assertRaises(AssertionError) as ctx:
+            prop_with_skip_in_shrink(self)
+        self.assertIn("{'x': 10}", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
