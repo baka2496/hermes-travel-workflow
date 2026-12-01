@@ -56,3 +56,10 @@ test('Google\'s error after its own Reload is a limit; on the booking page it on
   assert.match(source, /export class GoogleLimitedError extends GoogleBlockedError/);
   assert.match(body('bookFlight'), /error instanceof GoogleLimitedError\) return true; throw error; \}\)\) return null;/);
 });
+
+test('checkHotelRooms supports skipPhotos so plan mode skips Photos tab waits', () => {
+  const rooms = body('checkHotelRooms');
+  assert.match(rooms, /options\?: \{ skipPhotos\?: boolean \}/);
+  assert.match(rooms, /if \(!skipPhotos\) \{/);
+  assert.match(rooms, /status === 'unknown' && \(skipPhotos \|\| !photos\.has\(name\)\)/);
+});

@@ -909,7 +909,7 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
 
         def fake_fetch(_prefix, _cwd, city_en, _ob, _ret, _guests, _timeout=180):
             if city_en == "Okinawa":
-                return 0, "Google 暫時限流，這次沒讀到航班。"
+                return 0, "這次沒讀到航班。"
             return 0, SAMPLE_FULL_SERVICE
 
         buf = io.StringIO()
@@ -927,6 +927,25 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         ])
         self.assertIn("已掃 4 城近期機票參考", res["message"])
         self.assertEqual(res["phone_check"]["problems"], [])
+
+        # Rate-limit fast stop: do not hammer cities #2/#3 when #1 hits Google rate-limit
+        rate_calls = []
+
+        def fake_rate_limited(_prefix, _cwd, city_en, _ob, _ret, _guests, _timeout=180):
+            rate_calls.append(city_en)
+            return 0, "Google 暫時限流，這次沒讀到航班。"
+
+        buf2 = io.StringIO()
+        with mock.patch.object(travel, "resolve_scanner_cmd", return_value=(["node", "cli.js"], d)), \
+             mock.patch.object(travel, "check_calendar_conflict", return_value=None), \
+             mock.patch.object(travel, "_fetch_one_overseas_city", side_effect=fake_rate_limited), \
+             contextlib.redirect_stdout(buf2):
+            rc2 = travel.main(["overseas", "日本", "2027-01-18", "2027-01-22", "--guests", "2", "--hermes-root", str(d), "--trip-db", str(db_path), "--json"])
+        self.assertEqual(rc2, 0)
+        self.assertEqual(rate_calls, ["Okinawa"])
+        res2 = json.loads(buf2.getvalue())
+        self.assertIn("Google 暫時限流", res2["message"])
+        self.assertIn("已掃 4 城近期機票參考", res2["message"])
 
 
 if __name__ == "__main__":

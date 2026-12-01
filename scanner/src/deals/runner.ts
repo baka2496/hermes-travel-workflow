@@ -511,7 +511,9 @@ export interface HotelRating { score: number; source: string }
  * Google gives them a hotel class. Runs a few pages at a time in one browser.
  */
 export async function checkHotelRooms(watch: Pick<DealWatch, 'currency' | 'country'>,
-  stay: Pick<ExploreQuote, 'city' | 'outboundDate' | 'returnDate'>, names: readonly string[], links: ReadonlyMap<string, string> = new Map()): Promise<{ rooms: Map<string, RoomCheck>; ratings: Map<string, HotelRating>; sites: Map<string, SiteOffer[]>; photos: Map<string, HotelPhotos>; addresses: Map<string, string> }> {
+  stay: Pick<ExploreQuote, 'city' | 'outboundDate' | 'returnDate'>, names: readonly string[], links: ReadonlyMap<string, string> = new Map(),
+  options?: { skipPhotos?: boolean }): Promise<{ rooms: Map<string, RoomCheck>; ratings: Map<string, HotelRating>; sites: Map<string, SiteOffer[]>; photos: Map<string, HotelPhotos>; addresses: Map<string, string> }> {
+  const skipPhotos = Boolean(options?.skipPhotos);
   const results = new Map<string, RoomCheck>(names.map(name => [name, { status: 'unknown' }]));
   // Some list layouts print no ratings, so read each hotel's from its own search page.
   const ratings = new Map<string, HotelRating>();
@@ -600,23 +602,25 @@ export async function checkHotelRooms(watch: Pick<DealWatch, 'currency' | 'count
               }));
               if (site) ratings.set(name, { score: site.score, source: site.site });
             }
-            // The Photos tab groups photos by subject ("Bedroom (299)", "Bathroom (209)"); each group
-            // section shows its first two as thumbnails.
-            await page.evaluate(() => ([...document.querySelectorAll('[role=tab], a, button, div')]
-              .find(element => element.textContent?.trim() === 'Photos') as HTMLElement | undefined)?.click());
-            await page.waitForFunction(() => /Bedroom \(|Bathroom \(/.test(document.body.innerText), undefined, { timeout: 8_000 }).catch(() => undefined);
-            // No named helpers inside evaluate: the bundler wraps them in a __name() the page does not have.
-            const thumbnails = await page.evaluate(() => {
-              const found: Record<'bedroom' | 'bathroom', string[]> = { bedroom: [], bathroom: [] };
-              for (const section of document.querySelectorAll('section')) {
-                const subject = /^(Bedroom|Bathroom) \(/.exec(section.innerText ?? '')?.[1]?.toLowerCase() as 'bedroom' | 'bathroom' | undefined;
-                if (subject) found[subject].push(...[...section.querySelectorAll('img')].map(image => image.src || image.dataset.src || ''));
-              }
-              return found;
-            });
-            const large = (urls: string[]) => urls.map(url => largePhotoUrl(url)).filter((url): url is string => url !== null).slice(0, 2);
-            const found = { rooms: rooms.get(name) ?? [], bedroom: large(thumbnails.bedroom), bathroom: large(thumbnails.bathroom) };
-            if (found.rooms.length || found.bedroom.length || found.bathroom.length) photos.set(name, found);
+            if (!skipPhotos) {
+              // The Photos tab groups photos by subject ("Bedroom (299)", "Bathroom (209)"); each group
+              // section shows its first two as thumbnails.
+              await page.evaluate(() => ([...document.querySelectorAll('[role=tab], a, button, div')]
+                .find(element => element.textContent?.trim() === 'Photos') as HTMLElement | undefined)?.click());
+              await page.waitForFunction(() => /Bedroom \(|Bathroom \(/.test(document.body.innerText), undefined, { timeout: 8_000 }).catch(() => undefined);
+              // No named helpers inside evaluate: the bundler wraps them in a __name() the page does not have.
+              const thumbnails = await page.evaluate(() => {
+                const found: Record<'bedroom' | 'bathroom', string[]> = { bedroom: [], bathroom: [] };
+                for (const section of document.querySelectorAll('section')) {
+                  const subject = /^(Bedroom|Bathroom) \(/.exec(section.innerText ?? '')?.[1]?.toLowerCase() as 'bedroom' | 'bathroom' | undefined;
+                  if (subject) found[subject].push(...[...section.querySelectorAll('img')].map(image => image.src || image.dataset.src || ''));
+                }
+                return found;
+              });
+              const large = (urls: string[]) => urls.map(url => largePhotoUrl(url)).filter((url): url is string => url !== null).slice(0, 2);
+              const found = { rooms: rooms.get(name) ?? [], bedroom: large(thumbnails.bedroom), bathroom: large(thumbnails.bathroom) };
+              if (found.rooms.length || found.bedroom.length || found.bathroom.length) photos.set(name, found);
+            }
             // The Overview tab gives the address: where the hotel is (2026-10-19: four of six "Okinawa"
             // hotels were an hour from Naha, and the list did not say).
             // A hotel without its address is left out of the list, so a slow tab gets a second, longer try.
@@ -652,8 +656,8 @@ export async function checkHotelRooms(watch: Pick<DealWatch, 'currency' | 'count
     await Promise.all(Array.from({ length: Math.min(ROOM_CHECK_PAGES, names.length) }, worker));
     // Google sometimes answers a page slowly or partly, leaving a hotel with nothing at all (2026-10-18:
     // APA Hotel Ayase-Ekimae went out without photos once and complete the next run). One more pass,
-    // on a single page, for the hotels that got neither a room check nor photos.
-    queue.push(...names.filter(name => results.get(name)?.status === 'unknown' && !photos.has(name)));
+    // on a single page, for the hotels that got neither a room check nor photos (or unknown room in skipPhotos mode).
+    queue.push(...names.filter(name => results.get(name)?.status === 'unknown' && (skipPhotos || !photos.has(name))));
     if (queue.length) await worker();
     await context.close();
     return { rooms: results, ratings, sites, photos, addresses };

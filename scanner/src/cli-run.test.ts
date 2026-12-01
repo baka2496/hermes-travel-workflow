@@ -166,7 +166,7 @@ test('a lookup someone waits on is noted; a limit pauses the background and plan
   }
   const start = source.indexOf('async function planForCard');
   const plan = source.slice(start, source.indexOf('\n}\n', start));
-  assert.match(plan, /if \(!isLimited\(error\)\) throw error;\s+noteBlocked\(error\);/);
+  assert.match(plan, /if \(!isBlocked\(error\)\) throw error;\s+noteBlocked\(error\);/);
   assert.match(plan, /planLimitedNote\(LIMIT_COOLDOWN_MINUTES\)/);
   assert.ok(source.includes('不用查原因') && source.includes('這張卡不要重跑') && !source.includes('分鐘後再跑一次 plan'));
   // A limit does not message the user; a block still does.
@@ -209,4 +209,23 @@ test('a saving is only claimed when the other way to buy is really cheaper', () 
   assert.match(source, /const saving = buy\.other \? buy\.other\.price - buy\.chosen\.price : 0;/);
   assert.match(source, /分開訂兩張票\$\{saving > 0 \? `・省 \$\{money\(saving, currency\)\}`/);
   assert.match(source, /separateTickets && saving < 0 \? `分開訂可省 \$\{money\(-saving, currency\)\}`/);
+});
+
+test('plan fails fast with Google rate-limit note when jobs-state.json blockedUntil is active', { timeout: 30_000 }, () => {
+  const data = fresh('plan-blocked-fast');
+  const futureBlocked = new Date(Date.now() + 25 * 60_000).toISOString();
+  writeFileSync(join(data, 'jobs-state.json'), JSON.stringify({
+    prefetched: {},
+    lastSelfCheck: null,
+    lastWatchCheck: null,
+    blockedUntil: futureBlocked,
+    tripPausedUntil: null,
+    userLookupAt: null,
+  }));
+  const t0 = Date.now();
+  const run = deals(data, 'plan', 'Okinawa', '2027-01-19', '2027-01-23', '2');
+  const elapsedMs = Date.now() - t0;
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /Google 暫時限流/);
+  assert.ok(elapsedMs < 15_000, `expected fast return without browser launch, took ${elapsedMs}ms`);
 });
