@@ -191,6 +191,8 @@ async function report(filter: string, limit: number) {
 
 const MAX_HOTELS = 8;
 const ROOM_CHECK_CANDIDATES = 15; // the cheapest well-rated hotels whose prices panel is opened to confirm a private room
+const PLAN_MAX_HOTELS = 4; // plan cards only render top 2 confirmed hotels; no need to open 15 panels + Photos tabs
+const PLAN_ROOM_CHECK_CANDIDATES = 8;
 const NEARBY_CANDIDATES = 4; // per nearby area
 const NEARBY_PER_AREA = 2;
 const GOOD_RATING = 3.5;
@@ -260,15 +262,17 @@ const isWrongCountryPick = (city: string, pick: Pick): boolean =>
     profileUrl: freshProfile(pick.hotel.name)?.hotelUrl ?? null,
   });
 
-async function cachedStays(watch: { currency: string; country: string }, stay: Stay, candidatesWanted: number, limit: number, fresh = false) {
-  const key = [stay, watch.currency, watch.country, candidatesWanted, limit, readUserPrefs().nonSmoking] as const;
-  const result = await cached('stays', key, () => verifiedStays(watch, stay, candidatesWanted, limit), fresh);
+async function cachedStays(watch: { currency: string; country: string }, stay: Stay, candidatesWanted: number, limit: number, fresh = false, skipPhotos = false) {
+  const key = skipPhotos
+    ? [stay, watch.currency, watch.country, candidatesWanted, limit, readUserPrefs().nonSmoking, 'noPhotos'] as const
+    : [stay, watch.currency, watch.country, candidatesWanted, limit, readUserPrefs().nonSmoking] as const;
+  const result = await cached('stays', key, () => verifiedStays(watch, stay, candidatesWanted, limit, skipPhotos), fresh);
   if (!result) return null;
   const profileUrlFor = (name: string) => freshProfile(name)?.hotelUrl ?? null;
   const cleaned = sanitizeCachedPicks(stay.city, result.picks, profileUrlFor);
   if (!fresh && cleaned.needsRefresh) {
     // Cache was 100% contaminated by wrong-country fallback hotels (e.g. Taipei for Saga); refetch cleanly.
-    const refreshed = await cached('stays', key, () => verifiedStays(watch, stay, candidatesWanted, limit), true);
+    const refreshed = await cached('stays', key, () => verifiedStays(watch, stay, candidatesWanted, limit, skipPhotos), true);
     if (!refreshed) return null;
     return { ...refreshed, picks: sanitizeCachedPicks(stay.city, refreshed.picks, profileUrlFor).picks };
   }
@@ -282,7 +286,7 @@ const cachedFlights = (origin: string, stay: Stay, currency: string, country: st
     return found.market || found.flights.length ? found : null;
   }), fresh);
 
-async function verifiedStays(watch: { currency: string; country: string }, stay: Stay, candidatesWanted: number, limit: number) {
+async function verifiedStays(watch: { currency: string; country: string }, stay: Stay, candidatesWanted: number, limit: number, skipPhotos = false) {
   const hotels = await captureHotelList(watch, stay);
   if (!hotels) return null;
   const prefs = readUserPrefs();
@@ -296,7 +300,8 @@ async function verifiedStays(watch: { currency: string; country: string }, stay:
   const rest = rooms.filter(hotel => !eligible.includes(hotel)).sort((a, b) => a.nightly - b.nightly);
   const candidates = [...eligible, ...rest].slice(0, candidatesWanted);
   const { rooms: checks, ratings, sites, photos, addresses } = await checkHotelRooms(watch, stay, candidates.map(hotel => hotel.name),
-    new Map(candidates.flatMap(hotel => hotel.link ? [[hotel.name, hotel.link] as const] : [])));
+    new Map(candidates.flatMap(hotel => hotel.link ? [[hotel.name, hotel.link] as const] : [])),
+    { skipPhotos });
   const rated = candidates.map(hotel => {
     const found = ratings.get(hotel.name);
     return { ...hotel, rating: hotel.rating ?? found?.score ?? null,
@@ -430,7 +435,7 @@ async function hotelsFor(code: string | undefined, nearby = false) {
 }
 
 /** The flight plan and hotel list of a trip, printed; what is saved for the buttons is up to the caller. */
-async function listHotels({ watch, row }: TripOption, nearby = false) {
+async function listHotels({ watch, row }: TripOption, nearby = false, fastPlan = false) {
   const stay: Stay = { city: row.city, outboundDate: row.outboundDate, returnDate: row.returnDate };
   const nights = nightsOf(row);
   lastStayFor = { ...stay, currency: row.currency, country: watch.country, origin: watch.origin };
@@ -468,7 +473,14 @@ async function listHotels({ watch, row }: TripOption, nearby = false) {
   const prefs = readUserPrefs();
   // The flights are worked out beside the hotel checks, so they add no wait.
   const [result, perFare] = await Promise.all([
-    cachedStays(watch, stay, ROOM_CHECK_CANDIDATES, MAX_HOTELS),
+    cachedStays(
+      watch,
+      stay,
+      fastPlan ? PLAN_ROOM_CHECK_CANDIDATES : ROOM_CHECK_CANDIDATES,
+      fastPlan ? PLAN_MAX_HOTELS : MAX_HOTELS,
+      false,
+      fastPlan,
+    ),
     printFlightPlan(watch, row, stay, prefs),
   ]);
   const allLink = buildHotelNameUrl({ city: row.city, checkIn: row.outboundDate, checkOut: row.returnDate, currency: row.currency, country: watch.country });
@@ -775,13 +787,21 @@ async function planForCard(cityArg: string | undefined, outboundDate: string | u
   }
   out.keyboard = [];
   const heading = `✈️ *${watch?.originLabel ?? '台北'} → ${cityLabel(stay.city)}*\n${dateRange(stay.outboundDate, stay.returnDate)}・${nightsOf(stay)} 晚`;
+  // Respect active Google block cooldown instead of launching Chromium into a known block for 3 minutes.
+  const blockedUntil = readJobsState().blockedUntil;
+  const blockedMs = blockedUntil ? Date.parse(blockedUntil) : 0;
+  if (blockedMs > Date.now()) {
+    const remainingMin = Math.max(1, Math.ceil((blockedMs - Date.now()) / 60_000));
+    say(`${heading}\n\n${planLimitedNote(remainingMin)}`);
+    return;
+  }
   const found = await cachedFlights(origin, stay, currency, country).catch(error => {
-    if (!isLimited(error)) throw error;
+    if (!isBlocked(error)) throw error;
     noteBlocked(error);
-    return 'limited' as const;
+    return { limitedMinutes: Math.max(1, Math.round(cooldownMs(error) / 60_000)) };
   });
-  if (found === 'limited') {
-    say(`${heading}\n\n${planLimitedNote(LIMIT_COOLDOWN_MINUTES)}`);
+  if (found && 'limitedMinutes' in found) {
+    say(`${heading}\n\n${planLimitedNote(found.limitedMinutes)}`);
     return;
   }
   if (!found?.flights.length) {
@@ -792,7 +812,7 @@ async function planForCard(cityArg: string | undefined, outboundDate: string | u
   }
   const cheapest = found.flights[0]!;
   await listHotels({ watch: { origin, currency, country, id: null, lastScanAt: null },
-    row: { ...stay, price: cheapest.price, stops: cheapest.stops, currency }, label: `${nightsOf(stay)}晚` });
+    row: { ...stay, price: cheapest.price, stops: cheapest.stops, currency }, label: `${nightsOf(stay)}晚` }, false, true);
   say(`\n[在 Google Flights 看全部航班](${buildCardSearchUrl(origin, stay, currency)})`);
   say(`${travelers} 人・${roomsNeeded} 間房・查詢時間 ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`);
   // 2026-11-21: a card read "＋托運行李約" above "2人含機票 NT$35,825" as not yet counted and added the

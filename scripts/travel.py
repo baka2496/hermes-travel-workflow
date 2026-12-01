@@ -860,6 +860,8 @@ def cmd_overseas(args):
             tried.append({"city": city_zh, "live_total": best_t})
             if fallback_parsed is None:
                 fallback_parsed = p
+            if p.get("status") == "rate_limited":
+                break  # Google is cooling down; do not hammer cities #2/#3 into the same block
             if best_t is not None:
                 winner_parsed = p
                 break
@@ -908,12 +910,18 @@ def cmd_overseas(args):
                 return 1
             cal_note = check_calendar_conflict(args.outbound, args.ret, root)
             # Run sequentially to avoid shared browser lock and Google Flights concurrent rate-limiting
+            rate_limited = False
             for c in cities:
+                if rate_limited:
+                    city_raws[c] = "Google 暫時限流"
+                    continue
                 try:
                     rc, txt = _fetch_one_overseas_city(cmd_prefix, cwd, c, args.outbound, args.ret, guests, 150)
                     if rc != 0 and "Google 暫時限流" not in txt and "這次沒讀到航班" not in txt:
                         print(f"[{c}] 掃描器執行失敗（exit {rc}）：{txt.strip()[:160]}", file=sys.stderr)
                     city_raws[c] = txt
+                    if "Google 暫時限流" in txt:
+                        rate_limited = True
                 except Exception as exc:
                     print(f"[{c}] 查詢逾時或失敗：{exc}", file=sys.stderr)
                     city_raws[c] = f"這次沒讀到航班：{exc}"
