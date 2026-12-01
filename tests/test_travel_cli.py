@@ -787,6 +787,66 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         self.assertEqual(miss.returncode, 1)
         self.assertIn("名稱=不存在飯店", miss.stderr)
 
+    def test_overseas_japan_multi_city_compare_picks_cheapest_and_formats_diffs(self):
+        travel = load_travel()
+        self.assertEqual(travel.resolve_overseas_cities("日本"), ["福岡", "大阪", "沖繩", "東京"])
+        self.assertEqual(travel.resolve_overseas_cities("福岡,大阪、沖繩/福岡"), ["福岡", "大阪", "沖繩"])
+
+        d = Path(scratch.new_dir("overseas-jp-compare"))
+        shared = d / "shared" / "travel-workflow"
+        shared.mkdir(parents=True)
+        (shared / "preferences.json").write_text(json.dumps({"traveler_count": 2}, ensure_ascii=False), encoding="utf-8")
+
+        f_fuk = d / "fuk.txt"
+        f_osa = d / "osa.txt"
+        f_oka = d / "oka.txt"
+        f_tyo = d / "tyo.txt"
+        # 福岡: NT$35,468 (from SAMPLE_FULL_SERVICE, first confirmed double room)
+        f_fuk.write_text(SAMPLE_FULL_SERVICE, encoding="utf-8")
+        # 大阪: NT$27,298 (from SAMPLE_LCC_SEPARATE)
+        f_osa.write_text(SAMPLE_LCC_SEPARATE, encoding="utf-8")
+        # 沖繩: cheapest at NT$23,298
+        f_oka.write_text(
+            SAMPLE_LCC_SEPARATE.replace("大阪", "沖繩").replace("NT$9,007", "NT$7,007").replace("NT$27,298", "NT$23,298"),
+            encoding="utf-8",
+        )
+        # 東京: rate limited / unconfirmed
+        f_tyo.write_text("Google 暫時限流，這次沒讀到航班。", encoding="utf-8")
+
+        proc = subprocess.run(
+            [
+                sys.executable, str(TRAVEL), "overseas", "日本", "2027-01-18", "2027-01-22",
+                "--guests", "2", "--hermes-root", str(d),
+                "--raw-output", f"{f_fuk},{f_osa},{f_oka},{f_tyo}",
+            ],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = proc.stdout
+        self.assertIn("01/18–01/22 沖繩 5天4夜（2人）", out)
+        self.assertIn("總計 NT$23,298", out)
+        self.assertIn("📊 比價：沖繩 NT$23,298（最便宜）｜大阪 貴 NT$4,000｜福岡 貴 NT$12,170｜東京 未確認", out)
+
+        jproc = subprocess.run(
+            [
+                sys.executable, str(TRAVEL), "overseas", "日本", "2027-01-18", "2027-01-22",
+                "--guests", "2", "--hermes-root", str(d), "--json",
+                "--raw-output", f"{f_fuk},{f_osa},{f_oka},{f_tyo}",
+            ],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(jproc.returncode, 0, jproc.stderr)
+        data = json.loads(jproc.stdout)
+        self.assertEqual(
+            data["comparison"],
+            [
+                {"city": "沖繩", "total": 23298},
+                {"city": "大阪", "total": 27298},
+                {"city": "福岡", "total": 35468},
+                {"city": "東京", "total": None},
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
