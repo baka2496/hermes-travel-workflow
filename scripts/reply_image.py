@@ -137,10 +137,17 @@ def piece_width(piece, style, fonts):
     return total
 
 
-def wrap(span_list, width, fonts):
-    """Lines of [(piece, style, x)] that fit width."""
-    lines, current, x = [], [], 0.0
+def wrap(span_list, width, fonts, bold=False):
+    """Lines of [(piece, style, x)] that fit width. bold: measured as draw_line(bold=True) draws them."""
+    pieces = []
     for piece, style in tokens(span_list):
+        style = "bold" if bold and style == "regular" else style
+        if piece_width(piece, style, fonts) > width:  # a long word or bare address: break it anywhere
+            pieces.extend((ch, style) for ch in piece)
+        else:
+            pieces.append((piece, style))
+    lines, current, x = [], [], 0.0
+    for piece, style in pieces:
         w = piece_width(piece, style, fonts)
         if current and x + w > width and piece.strip():
             lines.append(current)
@@ -218,7 +225,7 @@ def layout(block_list, fonts, head_fonts):
         if kind == "gap":
             out.append((lh * 0.45, None))
         elif kind == "head":
-            lines = wrap(spans(data), inner, head_fonts)
+            lines = wrap(spans(data), inner, head_fonts, bold=True)
             height = len(lines) * HEAD_SIZE * LINE + 6
 
             def paint(draw, y, lines=lines):
@@ -226,7 +233,7 @@ def layout(block_list, fonts, head_fonts):
                     draw_line(draw, line, PAD, y + i * HEAD_SIZE * LINE, head_fonts, HEAD_SIZE, bold=True)
             out.append((height, paint))
         elif kind == "package":
-            lines = wrap(spans(data), inner, fonts)
+            lines = wrap(spans(data), inner, fonts, bold=True)
             top = lh * 0.6
             height = top + len(lines) * lh
 
@@ -263,7 +270,8 @@ def table_layout(rows, fonts, inner):
     def plain(cell):
         return MARKDOWN_LINK.sub(r"\1", cell).replace("**", "")
 
-    natural = [max(piece_width(plain(r[c]), "regular", fonts) for r in rows) + 2 * cell_pad for c in range(columns)]
+    # Measured in bold: the header row is drawn bold.
+    natural = [max(piece_width(plain(r[c]), "bold", fonts) for r in rows) + 2 * cell_pad for c in range(columns)]
     # The widest piece that cannot be broken (a price, a word) must fit, or it runs past the edge.
     least = [max(max((piece_width(p, "bold", fonts) for p, _ in tokens([(plain(r[c]), "regular")])), default=0)
                  for r in rows) + 2 * cell_pad for c in range(columns)]
@@ -272,13 +280,13 @@ def table_layout(rows, fonts, inner):
     elif sum(least) >= inner:
         widths = [inner * m / sum(least) for m in least]
     else:
-        spare, want = inner - sum(least), [n - m for n, m in zip(natural, least)]
-        widths = [m + spare * w / sum(want) for m, w in zip(least, want)]
+        spare, want = inner - sum(least), [max(0.0, n - m) for n, m in zip(natural, least)]
+        widths = [m + (spare * w / sum(want) if sum(want) else spare / columns) for m, w in zip(least, want)]
     lh = SIZE * LINE
     out = []
     for index, row in enumerate(rows):
         header = index == 0 and len(rows) > 1
-        cells = [wrap(spans(cell), widths[c] - 2 * cell_pad, fonts) for c, cell in enumerate(row)]
+        cells = [wrap(spans(cell), widths[c] - 2 * cell_pad, fonts, bold=header) for c, cell in enumerate(row)]
         height = max(len(c) for c in cells) * lh + 2 * 8
 
         def paint(draw, y, cells=cells, height=height, header=header, first=index == 0):
@@ -354,9 +362,8 @@ def text_part(text):
     kept, seen, phones = [first], set(), []
     package = ""  # ①②③: which package a link or phone belongs to, so 「官網訂房」 twice is not ambiguous
     for line in body:
-        if is_table_line(line):
-            continue
-        marker = re.match(r"^(?:[^\w\s]{1,2}\s*)?([①-⑳])", line)
+        table_row = is_table_line(line)  # its links still count; a row is not a package of its own
+        marker = None if table_row else re.match(r"^(?:[^\w\s]{1,2}\s*)?([①-⑳])", line)
         if marker:
             package = marker.group(1) + " "
         if line == first:
@@ -366,10 +373,12 @@ def text_part(text):
             if url not in seen:
                 seen.add(url)
                 before = re.findall(r"[①-⑳]", line[:link.start()])  # 「想過夜：① 礁溪，[官網訂房]」
-                label = before[-1] + " " if before else package
+                label = before[-1] + " " if before else ("" if table_row else package)
                 kept.append(f"🔗 {label}[{link.group(1)}]({url})")
-        if line.startswith("📞"):
-            phones.append(f"{line}（{package.strip()}）" if package else line)
+        # 「📞 03-…」, 「• 📞 03-…」, 「訂位 📞 03-…」, or a table cell (up to the next column).
+        for phone in re.findall(r"📞[^|│]*" if table_row else r"📞.*", line):
+            phone = phone.strip()
+            phones.append(f"{phone}（{package.strip()}）" if package and not table_row else phone)
     kept += phones
     photos = [l.strip() for l in lines if media_line(l)]
     return kept, photos

@@ -81,6 +81,25 @@ class TextPartTests(unittest.TestCase):
         self.assertIn("📞 03-0000000", kept)
 
 
+    def test_links_and_phones_inside_a_table_or_a_bullet_are_kept(self):
+        # Cross-review 2026-12-04: a booking link in a table cell, or 「• 📞 …」, was dropped.
+        text = ("比一比\n| 方案 | 訂房 | 電話 |\n|---|---|---|\n"
+                "| ① 礁溪 | [官網](https://www.example.com/a) | 📞 03-0000001 |\n"
+                "- 想過夜：② 烏來\n- 📞 03-0000002")
+        kept, _ = images.text_part(text)
+        self.assertIn("🔗 ① [官網](https://www.example.com/a)", kept)
+        self.assertIn("📞 03-0000001", kept)
+        self.assertIn("📞 03-0000002", kept)
+
+
+def blank_right_margin(path):
+    from PIL import Image
+    with Image.open(path) as image:
+        strip = image.crop((images.WIDTH - images.PAD + 3, 0, images.WIDTH, image.height)).convert("RGB")
+        background = Image.new("RGB", (1, 1), images.BG).getpixel((0, 0))
+        return {color for _, color in strip.getcolors(maxcolors=4096)} == {background}
+
+
 @unittest.skipUnless(CAN_DRAW, "Pillow or a Chinese font is missing here")
 class DrawingTests(unittest.TestCase):
     def convert(self, text):
@@ -115,12 +134,23 @@ class DrawingTests(unittest.TestCase):
 
     def test_nothing_is_drawn_past_the_right_margin(self):
         # 2026-12-04 trial: a price column was squeezed and NT$3,200 ran off the picture.
-        from PIL import Image
         _, paths = self.convert(TABLE)
-        with Image.open(paths[0]) as image:
-            strip = image.crop((images.WIDTH - images.PAD + 3, 0, images.WIDTH, image.height)).convert("RGB")
-            background = Image.new("RGB", (1, 1), images.BG).getpixel((0, 0))
-            self.assertEqual({color for _, color in strip.getcolors(maxcolors=4096)}, {background})
+        self.assertTrue(blank_right_margin(paths[0]))
+
+    def test_bold_titles_long_words_and_odd_tables_stay_inside(self):
+        # Cross-review 2026-12-04: bold text measured in the regular font, a bare address that never
+        # broke, and a column whose bold header is wider than its cells.
+        cases = [
+            "# " + "Randor Hotel Fukuoka Tenjin Premium Twin Room Non-Smoking Breakfast Included " * 2 + "\n- a\n- b\n- c\n- d",
+            "看這裡\n- https://www.example.com/a/very/long/path/that/never/breaks/" + "x" * 80 + "\n- b\n- c\n- d",
+            "比一比\n| 總計總計總計總計總計 | 方案 |\n|---|---|\n| NT$3,200 | ① |\n| NT$1,398 | ② |",
+            "比一比\n| NT$3,200,000,000 | NT$1,398,000,000 | NT$9,999,999,999 | NT$8,888,888,888 |\n|---|---|---|---|\n| a | b | c | d |",
+        ]
+        for text in cases:
+            with self.subTest(text=text[:30]):
+                _, paths = self.convert(text)
+                for path in paths:
+                    self.assertTrue(blank_right_margin(path), path)
 
     def test_a_long_reply_is_split_between_packages(self):
         from PIL import Image
