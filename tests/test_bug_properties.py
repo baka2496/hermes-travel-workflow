@@ -485,12 +485,16 @@ class TravelLocalAndComparePropertyTests(unittest.TestCase):
         self.assertIsNotNone(res)
         self.assertEqual(res[1], room_price)
         self.assertNotIn("包棟", res[0])
+        # Range like 4-6人 must still be selectable for guests=4
+        range_res = travel.select_best_price_line(["溫馨家庭房 4-6人 NT$3,600"], nights=1, guests=4, is_weekend=True)
+        self.assertIsNotNone(range_res)
+        self.assertEqual(range_res[1], 3600)
 
     def test_north_taiwan_area_priority_and_uukt_blocked(self):
         """2026-12-04: short weekend trips from Northern Taiwan distinguish North vs South; uukt.com.tw is blocked."""
         for north in ("北投", "礁溪", "烏來", "淡水", "新北板橋", "金山", "萬里", "冬山", "桃園"):
             self.assertTrue(travel._is_north_taiwan_area(north), north)
-        for south in ("屏東恆春", "雲林古坑", "台南安平", "嘉義阿里山", "高雄"):
+        for south in ("屏東恆春", "雲林古坑", "台南安平", "嘉義阿里山", "高雄", "南投信義", "台中大安"):
             self.assertFalse(travel._is_north_taiwan_area(south), south)
         self.assertFalse(places.is_official_venue_url("https://uukt.com.tw/kenting/60", "古皮公寓"))
 

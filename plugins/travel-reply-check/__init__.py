@@ -1368,18 +1368,18 @@ def _head_place_name(head):
 
 
 def _reformatted_verified_plan(response_text, session_id, home):
-    """If the LLM only reformatted/paraphrased the same verified places that travel.py/format-plan.py
-    printed this turn, return the tool's own verified output verbatim instead of HAND_WRITTEN."""
+    """If the LLM only reformatted/paraphrased the exact same set of verified places that travel.py/format-plan.py
+    printed this turn, return the tool's own verified output so downstream filters still run on it."""
     verified = latest_turn_plan(session_id, home)
     if not verified:
         return None
     resp_heads = package_heads(response_text)
     ver_heads = package_heads(verified)
-    if not resp_heads or not ver_heads:
+    if not resp_heads or len(resp_heads) != len(ver_heads):
         return None
     ver_places = {_head_place_name(h) for h in ver_heads} - {""}
-    resp_places = [_head_place_name(h) for h in resp_heads]
-    if ver_places and all(p in ver_places for p in resp_places):
+    resp_places = {_head_place_name(h) for h in resp_heads} - {""}
+    if ver_places and resp_places == ver_places:
         return verified
     return None
 
@@ -1396,10 +1396,13 @@ def transform_llm_output(response_text="", session_id="", turn_id="", **kwargs):
         honest = not_cheaper(response_text, session_id, home)  # first: for 「太貴」 the honest answer is this one
         if honest:
             return honest
+        candidate = response_text
         if hand_written(response_text, session_id, home):
             restored = _reformatted_verified_plan(response_text, session_id, home)
-            return restored if restored else HAND_WRITTEN
-        fixed = without_unseen_photos(response_text, session_id)
+            if not restored:
+                return HAND_WRITTEN
+            candidate = restored
+        fixed = without_unseen_photos(candidate, session_id)
         fixed = without_unsaid_budgets(fixed, session_id, home)
         hide = confirmed_only(home)
         if hide or TOTAL_AMOUNT.search(fixed):

@@ -1086,8 +1086,9 @@ def _price_for_day_type(line, is_weekend):
     return min(prices) if prices else None
 
 
-_LARGE_GROUP_RE = re.compile(r"包棟|(?:[6-9]|1\d|2\d|六|七|八|九|十)\s*人")
+_LARGE_GROUP_RE = re.compile(r"包棟|(?<![-–~～\d])(?:[6-9]|1\d|2\d|六|七|八|九|十)\s*人")
 _NORTH_ORIGIN_RE = re.compile(r"台北|臺北|新北|基隆|桃園|宜蘭")
+_OFF_NORTH_COUNTY_RE = re.compile(r"苗栗|台中|臺中|彰化|南投|雲林|嘉義|台南|臺南|高雄|屏東|花蓮|台東|臺東|澎湖|金門|馬祖")
 _NORTH_AREA_TOKENS = (
     "台北", "臺北", "新北", "基隆", "桃園", "宜蘭", "新竹",
     "北投", "士林", "淡水", "瑞芳", "九份", "烏來", "金山", "萬里", "石門", "三芝",
@@ -1099,6 +1100,8 @@ _NORTH_AREA_TOKENS = (
 
 def _is_north_taiwan_area(area):
     a = (area or "").strip()
+    if not a or _OFF_NORTH_COUNTY_RE.search(a):
+        return False
     return any(tok in a for tok in _NORTH_AREA_TOKENS)
 
 
