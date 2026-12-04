@@ -16,9 +16,10 @@ PROFILES = ("trip", "travel-commander", "schedule-manager")
 PROFILE_NAMES = ("Trip Agent", "Travel Commander", "Schedule Manager")
 REPLY_CHECK = "travel-reply-check"
 REPLY_CHECK_FILES = ("plugin.yaml", "__init__.py")
-# Modules the scripts and the plugin share (the price format; how Hermes stores conversations):
-# one source each, installed beside the scripts and inside every profile's plugin folder.
-SHARED_MODULES = ("travel_money.py", "hermes_sessions.py")
+# Modules the scripts and the plugin share (the price format; how Hermes stores conversations; long
+# replies drawn as pictures): one source each, installed beside the scripts and inside every
+# profile's plugin folder.
+SHARED_MODULES = ("travel_money.py", "hermes_sessions.py", "reply_image.py")
 JOBS = (("trip", "travel-workflow/scanner"),
         ("travel-commander", "travel-workflow/weekly"),
         ("travel-commander", "travel-workflow/alerts"))

@@ -33,7 +33,7 @@ from urllib.parse import unquote
 
 
 # Modules shared with the workflow's scripts; setup.py installs a copy of each beside this file.
-SHARED = ("travel_money", "hermes_sessions")
+SHARED = ("travel_money", "hermes_sessions", "reply_image")
 
 
 def _load_shared(name):
@@ -52,6 +52,9 @@ def _load_shared(name):
 
 money = _load_shared("travel_money")  # the price format trip-cost.py prints
 sessions = _load_shared("hermes_sessions")  # how Hermes stores conversations
+images = _load_shared("reply_image")  # long replies drawn as pictures (2026-12-04)
+# profiles/<profile>/cache/reply-images: beside the place photos Telegram already sends from cache/.
+IMAGE_DIR = Path(__file__).resolve().parents[2] / "cache" / "reply-images"
 AMOUNT = money.AMOUNT_PATTERN
 TOTAL = re.compile(rf"總計 {AMOUNT}[^\n]*")
 MEDIA = re.compile(r"^\s*MEDIA:", re.M)
@@ -1337,6 +1340,11 @@ def transform_llm_output(response_text="", session_id="", turn_id="", **kwargs):
         # ①②③ packages: an ordinary numbered list keeps its spacing (review).
         if len(SHOWN.findall(fixed)) >= 2:
             fixed = re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n", fixed).strip("\n")
+        # 2026-12-04: 「能用圖片回答就用圖片，訊息太難排版了」 — last, on the checked text: a long reply
+        # goes out as pictures, with its first line, links and phone numbers kept as text. Telegram
+        # chats only: the desktop app and the command line show the text well.
+        if kwargs.get("platform") == "telegram":
+            fixed = images.convert(fixed, IMAGE_DIR) or fixed
         return fixed if fixed != response_text else None
     except Exception:
         return None
