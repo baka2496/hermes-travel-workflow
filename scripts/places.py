@@ -881,7 +881,7 @@ DISCOVER_BLOCKED_HOSTS = (
     "funtime.com.tw", "kayak.com", "kayak.com.tw", "trivago.com", "trivago.com.tw", "tripadvisor.com",
     "tripadvisor.com.tw", "liontravel.com", "colatour.com.tw", "settour.com.tw",
     "startravel.com.tw", "airbnb.com", "airbnb.com.tw", "owlting.com", "dearbnb.com",
-    "okgo.tw", "travelking.com.tw", "taiwanstay.net.tw", "easytravel.com.tw",
+    "okgo.tw", "uukt.com.tw", "travelking.com.tw", "taiwanstay.net.tw", "easytravel.com.tw",
     "hotel.com.tw", "fourway.com.tw", "fun-taiwan.com", "taiwan.net.tw", "newtaipei.travel",
     "travel.taipei", "travel.tycg.gov.tw", "travel.yilan.tw", "tour.klcg.gov.tw",
     "travel.taichung.gov.tw", "twtainan.net", "khh.travel",

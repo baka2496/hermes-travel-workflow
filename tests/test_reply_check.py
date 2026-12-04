@@ -674,6 +674,20 @@ class PackageReplyTests(unittest.TestCase):
         self.assertNotEqual(self.transform(home, steps), check.HAND_WRITTEN)
         self.assertIsNone(self.transform(home, "好的，幫你記下來了"))
 
+    def test_reformatted_verified_packages_restore_tool_output_verbatim(self):
+        # 2026-12-04: travel.py local printed 3 verified packages, LLM shortened one room subtitle;
+        # reply-check restores the verified tool output verbatim when the exact same places match.
+        tool_out = "已通過 phone-check.py 手機排版檢查，可直接原樣送出。\n" + PACKAGES_OUT
+        home = home_with(tool_out, tool="travel.py local --date 2026-12-05 --nights 1 --guests 2")
+        paraphrased = PACKAGES_OUT.replace("雙人湯屋房", "雙人房")
+        self.assertEqual(self.transform(home, paraphrased), PACKAGES_OUT)
+        # Fabricating a different place name is still blocked with HAND_WRITTEN.
+        fabricated = PACKAGES_OUT.replace("① 乙山莊", "① 假造山莊")
+        self.assertEqual(self.transform(home, fabricated), check.HAND_WRITTEN)
+        # Dropping 2 of 3 packages does NOT force the dropped packages back in.
+        only_one = "① 乙山莊｜雙人房\n總計 NT$2,800"
+        self.assertEqual(self.transform(home, only_one), check.HAND_WRITTEN)
+
     def test_the_plugins_own_replies_pass_the_phone_check(self):
         # 2026-11-27 (exam): the honest not-found was one long line, four phone lines, flagged long_line.
         import sys

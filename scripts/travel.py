@@ -1004,6 +1004,7 @@ def _clean_room_label(line, fallback):
         candidates.append(re.sub(r"[（(][^）)]*[）)]", "", parts[0].split("：")[0].split(":")[0]).strip())
     for head in candidates:
         head = re.sub(r"^[■•‧・\-\s]+", "", head).strip()
+        head = re.sub(r"\s*[/／]\s*(?:房型及房價|房型價格|房價表|價目表)\s*$", "", head).strip()
         if head and len(head) <= 16 and not any(b in head for b in BAD_ITEM_HEADS) and not _MONEY.PRICE.search(head):
             return head
     return fallback
@@ -1085,6 +1086,25 @@ def _price_for_day_type(line, is_weekend):
     return min(prices) if prices else None
 
 
+_LARGE_GROUP_RE = re.compile(r"包棟|(?<![-–~～\d])(?:[6-9]|1\d|2\d|六|七|八|九|十)\s*人")
+_NORTH_ORIGIN_RE = re.compile(r"台北|臺北|新北|基隆|桃園|宜蘭")
+_OFF_NORTH_COUNTY_RE = re.compile(r"苗栗|台中|臺中|彰化|南投|雲林|嘉義|台南|臺南|高雄|屏東|花蓮|台東|臺東|澎湖|金門|馬祖")
+_NORTH_AREA_TOKENS = (
+    "台北", "臺北", "新北", "基隆", "桃園", "宜蘭", "新竹",
+    "北投", "士林", "淡水", "瑞芳", "九份", "烏來", "金山", "萬里", "石門", "三芝",
+    "平溪", "深坑", "三峽", "鶯歌", "八里", "貢寮", "福隆", "大溪", "中壢", "龍潭",
+    "礁溪", "羅東", "冬山", "頭城", "蘇澳", "員山", "三星", "五結", "壯圍", "板橋",
+    "萬華", "中山", "中正", "大安", "信義", "松山", "文山", "內湖", "南港", "北埔", "內灣", "尖石",
+)
+
+
+def _is_north_taiwan_area(area):
+    a = (area or "").strip()
+    if not a or _OFF_NORTH_COUNTY_RE.search(a):
+        return False
+    return any(tok in a for tok in _NORTH_AREA_TOKENS)
+
+
 def _room_capacity(line):
     if any(k in line for k in ("四人房", "4人房", "家庭房", "四人", "家庭湯屋")):
         return 4
@@ -1111,6 +1131,8 @@ def select_best_price_line(lines, *, nights=0, guests=2, is_weekend=True, month=
     scored = []
     for ln in lines or []:
         if _is_subitem_or_noise(ln):
+            continue
+        if guests <= 4 and _LARGE_GROUP_RE.search(ln):
             continue
         if _is_expired_promo(ln, trip_date):
             continue
@@ -1296,12 +1318,34 @@ def cmd_local(args):
             all_places = [p for p in all_places if not any(dn and dn in (p.get("name") or "") for dn in disq_names)]
     history = format_mod.read_history(history_path)
     name_filter = getattr(args, "name", None)
-    cands = pick_mixed_candidates(
-        places_mod, all_places, history,
-        kind=effective_kind, area=args.area, name=name_filter,
-        interests=prefs.get("interests") if not effective_kind else None,
-        limit=max(6, args.limit),
-    )
+    # 2026-12-04: short weekend trips (<=1 night) from Northern Taiwan without explicit --area should
+    # prefer Northern Taiwan places instead of driving 5 hours to Pingtung/Yunlin.
+    pool = all_places
+    origin = prefs.get("origin") or (prefs.get("transport_mode", {}).get("origin") if isinstance(prefs.get("transport_mode"), dict) else "")
+    if not args.area and not name_filter and nights <= 1 and _NORTH_ORIGIN_RE.search(str(origin or "")):
+        north_pool = [p for p in all_places if _is_north_taiwan_area(p.get("area", ""))]
+        north_cands = pick_mixed_candidates(
+            places_mod, north_pool, history,
+            kind=effective_kind, area=None, name=None,
+            interests=prefs.get("interests") if not effective_kind else None,
+            limit=max(6, args.limit),
+        )
+        if len(north_cands) >= 3:
+            cands = north_cands
+        else:
+            cands = pick_mixed_candidates(
+                places_mod, pool, history,
+                kind=effective_kind, area=args.area, name=name_filter,
+                interests=prefs.get("interests") if not effective_kind else None,
+                limit=max(6, args.limit),
+            )
+    else:
+        cands = pick_mixed_candidates(
+            places_mod, pool, history,
+            kind=effective_kind, area=args.area, name=name_filter,
+            interests=prefs.get("interests") if not effective_kind else None,
+            limit=max(6, args.limit),
+        )
     if not cands:
         parts = [f"地區={args.area or '不限'}", f"類型={effective_kind or '不限'}"]
         if name_filter:

@@ -1305,6 +1305,88 @@ def hand_written(text, session_id, home):
     return any(head not in made for head in heads)
 
 
+_PHONE_CHECK_BANNER = "已通過 phone-check.py 手機排版檢查，可直接原樣送出。"
+
+
+def latest_turn_plan(session_id, home):
+    """Latest verified ①②③ package output from travel.py/format-plan.py AFTER the owner's latest message,
+    or None. 2026-12-04: travel.py local succeeded in 8s and printed 3 phone-checked packages, but the LLM
+    slightly altered a package head line, causing hand_written() to discard all 3 verified packages and reply
+    HAND_WRITTEN. Returning the tool's own verified output verbatim preserves real prices and phone layout."""
+    for path in sessions.databases(home):
+        try:
+            with sessions.read_only(path) as db:
+                if not db.execute("SELECT 1 FROM messages WHERE session_id = ? LIMIT 1", (session_id,)).fetchone():
+                    continue
+                last_user = db.execute(
+                    "SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'user'",
+                    (session_id,),
+                ).fetchone()[0] or 0
+                where = " OR ".join("tool_calls LIKE ?" for _ in PLAN_TOOLS)
+                params = (session_id, last_user, *(f"%{name}%" for name in PLAN_TOOLS))
+                ids, seen_ids = [], set()
+                for (value,) in db.execute(
+                    f"SELECT tool_calls FROM messages WHERE session_id = ? AND id > ? AND ({where}) ORDER BY id",
+                    params,
+                ):
+                    for call_id, fn_name, arguments in sessions.calls(value):
+                        if fn_name and fn_name != "terminal":
+                            continue
+                        if call_id in seen_ids:
+                            continue
+                        if any((TRAVEL_PLAN_SUBCMD.search(arguments) if name == "travel.py" else name in arguments)
+                               for name in PLAN_TOOLS):
+                            seen_ids.add(call_id)
+                            ids.append(call_id)
+                latest = None
+                for call_id in ids:
+                    rows = db.execute(
+                        "SELECT content FROM messages WHERE session_id = ? AND role = 'tool' "
+                        "AND tool_call_id = ? ORDER BY id ASC",
+                        (session_id, call_id),
+                    ).fetchall()
+                    for (raw_content,) in rows:
+                        text = sessions.result_text(raw_content)
+                        if not text or " — full result: " in text:
+                            continue
+                        if SHOWN.search(text):
+                            cleaned = "\n".join(
+                                ln for ln in text.splitlines() if ln.strip() != _PHONE_CHECK_BANNER
+                            ).strip("\n")
+                            if cleaned:
+                                latest = cleaned
+                        break
+                return latest
+        except sqlite3.Error:
+            continue
+    return None
+
+
+def _head_place_name(head):
+    """Extract normalized place name from a package head like '**① 乙山莊｜雙人湯屋房**' -> '乙山莊'."""
+    s = re.sub(r"[*_`]", "", head or "").strip()
+    s = re.sub(r"^(?:[①②③④⑤]|方案\s*[1-5一二三四五][｜|：:]|[1-5][.、．])\s*", "", s)
+    s = re.split(r"[｜|：:]", s, maxsplit=1)[0]
+    return re.sub(r"\s+", "", s)
+
+
+def _reformatted_verified_plan(response_text, session_id, home):
+    """If the LLM only reformatted/paraphrased the exact same set of verified places that travel.py/format-plan.py
+    printed this turn, return the tool's own verified output so downstream filters still run on it."""
+    verified = latest_turn_plan(session_id, home)
+    if not verified:
+        return None
+    resp_heads = package_heads(response_text)
+    ver_heads = package_heads(verified)
+    if not resp_heads or len(resp_heads) != len(ver_heads):
+        return None
+    ver_places = {_head_place_name(h) for h in ver_heads} - {""}
+    resp_places = {_head_place_name(h) for h in resp_heads} - {""}
+    if ver_places and resp_places == ver_places:
+        return verified
+    return None
+
+
 def transform_llm_output(response_text="", session_id="", turn_id="", **kwargs):
     if not session_id or not isinstance(response_text, str):
         return None
@@ -1317,9 +1399,13 @@ def transform_llm_output(response_text="", session_id="", turn_id="", **kwargs):
         honest = not_cheaper(response_text, session_id, home)  # first: for 「太貴」 the honest answer is this one
         if honest:
             return honest
+        candidate = response_text
         if hand_written(response_text, session_id, home):
-            return HAND_WRITTEN
-        fixed = without_unseen_photos(response_text, session_id)
+            restored = _reformatted_verified_plan(response_text, session_id, home)
+            if not restored:
+                return HAND_WRITTEN
+            candidate = restored
+        fixed = without_unseen_photos(candidate, session_id)
         fixed = without_unsaid_budgets(fixed, session_id, home)
         hide = confirmed_only(home)
         if hide or TOTAL_AMOUNT.search(fixed):
