@@ -658,6 +658,18 @@ class PackageReplyTests(unittest.TestCase):
         self.assertEqual(self.transform(single, made.replace("總計 NT$800", "・總計：NT$250")), check.HAND_WRITTEN)
         self.assertEqual(self.transform(single, made.replace("總計 NT$800", "總計 NT$80")), check.HAND_WRITTEN)
         self.assertNotEqual(self.transform(home, "交通：開車約 50 分鐘，你要哪天出發？"), check.HAND_WRITTEN)
+
+    def test_reformatted_verified_packages_restore_tool_output_verbatim(self):
+        # 2026-12-04: travel.py local printed 3 verified packages, LLM shortened one room subtitle;
+        # reply-check should restore the verified tool output verbatim instead of HAND_WRITTEN.
+        tool_out = "已通過 phone-check.py 手機排版檢查，可直接原樣送出。\n" + PACKAGES_OUT
+        home = home_with(tool_out, tool="travel.py local --date 2026-12-05 --nights 1 --guests 2")
+        paraphrased = PACKAGES_OUT.replace("雙人湯屋房", "雙人房")
+        restored = self.transform(home, paraphrased)
+        self.assertEqual(restored, PACKAGES_OUT)
+        # Fabricating a different place name is still blocked with HAND_WRITTEN.
+        fabricated = PACKAGES_OUT.replace("① 乙山莊", "① 假造山莊")
+        self.assertEqual(self.transform(home, fabricated), check.HAND_WRITTEN)
         # 「1. 源來如池：雙人湯屋 300元」: a plain numbered list with prices is a package too.
         self.assertEqual(self.transform(home, "1. 源來如池：雙人湯屋 300元\n2. 四季溫泉：雙人湯屋 300元"),
                          check.HAND_WRITTEN)

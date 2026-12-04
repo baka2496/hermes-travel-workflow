@@ -471,6 +471,30 @@ class TravelLocalAndComparePropertyTests(unittest.TestCase):
         self.assertGreaterEqual(qty, nights)
 
     @forall(
+        baodong_price=integers(800, 2000),
+        room_price=integers(2200, 6000),
+        guests=integers(1, 4),
+    )
+    def test_select_best_price_line_skips_large_group_baodong_for_small_party(self, baodong_price, room_price, guests):
+        """2026-12-04: 2-person stay must never pick a 12-person 包棟 line over a real room."""
+        lines = [
+            f"12人包棟 / 房型及房價 NT${baodong_price}",
+            f"標準雙人房 NT${room_price}",
+        ]
+        res = travel.select_best_price_line(lines, nights=1, guests=guests, is_weekend=True)
+        self.assertIsNotNone(res)
+        self.assertEqual(res[1], room_price)
+        self.assertNotIn("包棟", res[0])
+
+    def test_north_taiwan_area_priority_and_uukt_blocked(self):
+        """2026-12-04: short weekend trips from Northern Taiwan distinguish North vs South; uukt.com.tw is blocked."""
+        for north in ("北投", "礁溪", "烏來", "淡水", "新北板橋", "金山", "萬里", "冬山", "桃園"):
+            self.assertTrue(travel._is_north_taiwan_area(north), north)
+        for south in ("屏東恆春", "雲林古坑", "台南安平", "嘉義阿里山", "高雄"):
+            self.assertFalse(travel._is_north_taiwan_area(south), south)
+        self.assertFalse(places.is_official_venue_url("https://uukt.com.tw/kenting/60", "古皮公寓"))
+
+    @forall(
         month=integers(1, 12),
         p1=integers(800, 4000),
         p2=integers(800, 4000),
