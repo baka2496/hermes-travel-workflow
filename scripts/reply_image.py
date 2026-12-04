@@ -246,15 +246,13 @@ def layout(block_list, fonts, head_fonts):
         elif kind in ("para", "item"):
             marker, body = data if kind == "item" else (None, data)
             indent = 0 if marker is None else max(piece_width(marker, "regular", fonts) + 12, SIZE * 1.1)
-            lines = wrap(spans(body), inner - indent, fonts)
-            height = len(lines) * lh
-
-            def paint(draw, y, lines=lines, marker=marker, indent=indent):
-                if marker:
-                    draw_line(draw, [(marker, "regular", 0)], PAD, y, fonts, SIZE, color=MUTED)
-                for i, line in enumerate(lines):
-                    draw_line(draw, line, PAD + indent, y + i * lh, fonts, SIZE)
-            out.append((height, paint))
+            # One part per wrapped line, so even a very long paragraph can continue on the next page.
+            for i, line in enumerate(wrap(spans(body), inner - indent, fonts)):
+                def paint(draw, y, line=line, marker=marker if i == 0 else None, indent=indent):
+                    if marker:
+                        draw_line(draw, [(marker, "regular", 0)], PAD, y, fonts, SIZE, color=MUTED)
+                    draw_line(draw, line, PAD + indent, y, fonts, SIZE)
+                out.append((lh, paint))
         elif kind == "table":
             out.append((lh * 0.25, None))
             out.extend(table_layout(data, fonts, inner))
@@ -321,6 +319,9 @@ def render(text, out_dir):
             pages.append(page[:cut])
             page = page[cut:]
             used = sum(h for h, _ in page)
+            if page and used + height > room:  # the moved package and this part still do not fit
+                pages.append(page)
+                page, used = [], 0.0
         if not page and paint is None:
             continue  # no gap at the top of a page
         page.append((height, paint))
@@ -375,10 +376,12 @@ def text_part(text):
                 before = re.findall(r"[①-⑳]", line[:link.start()])  # 「想過夜：① 礁溪，[官網訂房]」
                 label = before[-1] + " " if before else ("" if table_row else package)
                 kept.append(f"🔗 {label}[{link.group(1)}]({url})")
-        # 「📞 03-…」, 「• 📞 03-…」, 「訂位 📞 03-…」, or a table cell (up to the next column).
-        for phone in re.findall(r"📞[^|│]*" if table_row else r"📞.*", line):
-            phone = phone.strip()
-            phones.append(f"{phone}（{package.strip()}）" if package and not table_row else phone)
+        # 「📞 03-…」, 「• 📞 03-…」, 「訂位 📞 03-…」, or a table cell (up to the next column). Like a
+        # link, a phone belongs to the ①②③ written before it on its line, else to the current package.
+        for phone in re.finditer(r"📞[^|│]*" if table_row else r"📞.*", line):
+            before = re.findall(r"[①-⑳]", line[:phone.start()])
+            owner = before[-1] if before else ("" if table_row else package.strip())
+            phones.append(f"{phone.group(0).strip()}（{owner}）" if owner else phone.group(0).strip())
     kept += phones
     photos = [l.strip() for l in lines if media_line(l)]
     return kept, photos

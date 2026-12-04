@@ -88,8 +88,13 @@ class TextPartTests(unittest.TestCase):
                 "- 想過夜：② 烏來\n- 📞 03-0000002")
         kept, _ = images.text_part(text)
         self.assertIn("🔗 ① [官網](https://www.example.com/a)", kept)
-        self.assertIn("📞 03-0000001", kept)
+        self.assertIn("📞 03-0000001（①）", kept)  # second review: a table row's phone says its package
         self.assertIn("📞 03-0000002", kept)
+
+    def test_a_phone_belongs_to_the_package_written_before_it(self):
+        kept, _ = images.text_part("比一比\n① 礁溪\n- 想過夜：② 烏來，📞 03-0000002\n- 📞 03-0000001")
+        self.assertIn("📞 03-0000002（②）", kept)
+        self.assertIn("📞 03-0000001（①）", kept)
 
 
 def blank_right_margin(path):
@@ -136,6 +141,22 @@ class DrawingTests(unittest.TestCase):
         # 2026-12-04 trial: a price column was squeezed and NT$3,200 ran off the picture.
         _, paths = self.convert(TABLE)
         self.assertTrue(blank_right_margin(paths[0]))
+
+    def test_no_page_is_taller_than_telegram_shows_sharply(self):
+        # Second review 2026-12-04: a package moved to the next page, plus what came after it, made a
+        # page taller than 1280 px; a very long paragraph could do the same.
+        from PIL import Image
+        filler = "\n".join(f"- 第 {i} 點說明" for i in range(14))
+        long_paragraph = "很長的說明文字，" * 300
+        cases = [f"標題\n{filler}\n① 方案一\n- 說明\n{long_paragraph}\n② 方案二\n- 說明",
+                 f"標題\n{long_paragraph}"]
+        for text in cases:
+            with self.subTest(text=text[:20]):
+                _, paths = self.convert(text)
+                self.assertGreater(len(paths), 1)
+                for path in paths:
+                    with Image.open(path) as image:
+                        self.assertLessEqual(image.height, images.MAX_HEIGHT, path.name)
 
     def test_bold_titles_long_words_and_odd_tables_stay_inside(self):
         # Cross-review 2026-12-04: bold text measured in the regular font, a bare address that never
