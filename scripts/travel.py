@@ -1372,21 +1372,33 @@ _TW_SCANNER_AREAS = (
 )
 
 
+_TW_AREA_ALIASES = {
+    "瑞芳": "九份", "平溪": "九份", "萬里": "金山", "三芝": "淡水", "八里": "淡水",
+    "板橋": "新北", "新莊": "新北", "三峽": "新北", "中和": "新北", "永和": "新北", "林口": "新北",
+    "頭城": "宜蘭", "冬山": "宜蘭", "五結": "宜蘭", "三星": "宜蘭", "員山": "宜蘭",
+    "埔里": "南投", "溪頭": "南投", "魚池": "日月潭", "恆春": "墾丁", "關山": "台東", "池上": "台東", "知本": "台東",
+}
+
+
 def _taiwan_live_areas(area, effective_kind, prefs, nights):
-    """Map requested local area/preferences to 1-2 scanner-supported Taiwan hotel search areas."""
+    """Map requested local area/preferences to 1-2 scanner-supported Taiwan hotel search areas.
+    Never passes unmapped areas raw to the scanner so Taiwan cache/profile isolation always holds."""
     if area:
         cleaned = area.strip().replace("臺", "台")
         for kw in _TW_SCANNER_AREAS:
             if kw in cleaned:
                 return [kw]
-        return [cleaned]
+        for alias, target in _TW_AREA_ALIASES.items():
+            if alias in cleaned:
+                return [target]
+        return []
     origin = prefs.get("origin") or (prefs.get("transport_mode", {}).get("origin") if isinstance(prefs.get("transport_mode"), dict) else "")
     if nights <= 1 and _NORTH_ORIGIN_RE.search(str(origin or "")):
         return ["礁溪", "北投"] if effective_kind == "溫泉" else ["礁溪", "台北"]
     return ["宜蘭", "台中"]
 
 
-def fetch_live_taiwan_hotels(area, checkin_iso, checkout_iso, guests, hermes_root, *, raw_output=None, timeout=150):
+def fetch_live_taiwan_hotels(area, checkin_iso, checkout_iso, guests, hermes_root, *, raw_output=None, timeout=90):
     """Query live Taiwan Google Hotels / Booking via scanner `hotels` command (no Google Flights)."""
     if raw_output:
         raw_text = Path(raw_output).read_text(encoding="utf-8", errors="replace")
@@ -1451,7 +1463,7 @@ def _format_live_hotel_entry(hotel, *, query_area, prefs, budget, format_mod):
     }
 
 
-def _render_merged_packages(header, entries, *, few_reason, history_path, for_clarify, format_mod):
+def _render_merged_packages(header, entries, *, few_reason, history_path, for_clarify, format_mod, save_history=False):
     """Render mixed static + live verified packages in format-plan.py's exact phone-width card format."""
     entries = sorted(entries, key=lambda e: e["total"])[:len(format_mod.MARKS)]
     now = time.time()
@@ -1470,7 +1482,7 @@ def _render_merged_packages(header, entries, *, few_reason, history_path, for_cl
             lines.append(format_mod.NO_PHONE)
     message = "\n".join(lines)
     problems = format_mod.checked(message, for_clarify)
-    if not problems:
+    if not problems and save_history:
         format_mod.remember(history_path, identities, header, now)
     return message, problems
 
@@ -1592,7 +1604,7 @@ def cmd_local(args):
     )
 
     def _validate_static(raw_pkgs, cur_common_base):
-        valid_objs, valid_entries, seen = [], [], []
+        valid_objs, valid_entries, seen, static_notes = [], [], [], []
         for cand_pkg in raw_pkgs:
             if len(valid_objs) >= 3:
                 break
@@ -1608,7 +1620,7 @@ def cmd_local(args):
                 total_amt = 0
                 total_line = format_mod.NO_FEE_TOTAL
             else:
-                cost_out, why = format_mod.run_costs(probe_args, [])
+                cost_out, why = format_mod.run_costs(probe_args, static_notes)
                 if why or not cost_out or "（全部未確認）" in cost_out.splitlines()[0]:
                     skip_reasons.add("其餘候選未通過價格核對")
                     continue
@@ -1632,9 +1644,9 @@ def cmd_local(args):
                 "source": "static",
             })
             seen.append(ident)
-        return valid_objs, valid_entries, seen
+        return valid_objs, valid_entries, seen, static_notes
 
-    pkg_objs, static_entries, seen_identities = _validate_static(all_pkg_objs, common_base)
+    pkg_objs, static_entries, seen_identities, static_notes = _validate_static(all_pkg_objs, common_base)
 
     # 2026-12-06: For domestic Taiwan overnight stays, supplement static places.db with live
     # Google Hotels / Booking lookups whenever static official pages yield fewer than 3 options.
@@ -1650,6 +1662,9 @@ def cmd_local(args):
             )
             if live_res["status"] == "rate_limited":
                 skip_reasons.add("即時訂房查詢暫時限流")
+                break
+            if live_res["status"] == "error":
+                skip_reasons.add("即時訂房查詢逾時")
                 break
             if live_res["status"] in ("ok", "no_hotels"):
                 live_checked = True
@@ -1699,9 +1714,9 @@ def cmd_local(args):
             day_pkgs, day_reasons, _ = _collect_packages(day_cands, 0)
             if day_pkgs:
                 day_common_base = {**common_base, "checkout": None}
-                day_valid_objs, day_valid_entries, day_seen = _validate_static(day_pkgs, day_common_base)
+                day_valid_objs, day_valid_entries, day_seen, day_notes = _validate_static(day_pkgs, day_common_base)
                 if day_valid_objs:
-                    pkg_objs, static_entries, seen_identities = day_valid_objs, day_valid_entries, day_seen
+                    pkg_objs, static_entries, seen_identities, static_notes = day_valid_objs, day_valid_entries, day_seen, day_notes
                     common_base = day_common_base
                     skip_reasons = day_reasons
                     nights, checkout_iso, effective_kind = 0, None, None
@@ -1724,18 +1739,19 @@ def cmd_local(args):
     primary_reason = next(iter(sorted(skip_reasons)), default_reason)
     few_reason = f"只有 {total_count} 間符合，因為{primary_reason}" if total_count < 3 else None
 
-    merged_entries = static_entries + live_entries
-    notes = []
+    merged_entries = sorted(static_entries + live_entries, key=lambda e: e["total"])[:len(format_mod.MARKS)]
+    notes = list(static_notes) if live_entries else []
+    final_live_entries = merged_entries
     if live_entries:
         message, problems = _render_merged_packages(
             header, merged_entries, few_reason=few_reason,
-            history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod,
+            history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod, save_history=False,
         )
         if problems and (budget is not None or args.cheaper_than is not None) and all("最近 " in p and "都推過" in p for p in problems):
             cap_reason = "只有這幾間符合，因為價格條件內能確認價格的僅此幾家"
             message, problems = _render_merged_packages(
                 header, merged_entries, few_reason=cap_reason,
-                history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod,
+                history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod, save_history=False,
             )
     else:
         common = SimpleNamespace(header=header, few_reason=few_reason, **common_base)
@@ -1766,15 +1782,16 @@ def cmd_local(args):
         with_cal = _try_attach_cal(message)
         if with_cal is None and total_count > 1:
             if live_entries:
-                trimmed_entries = sorted(merged_entries, key=lambda e: e["total"])[:-1]
+                trimmed_entries = merged_entries[:-1]
                 trimmed_msg, trimmed_probs = _render_merged_packages(
                     header, trimmed_entries,
                     few_reason=f"行事曆有提醒，先列 {len(trimmed_entries)} 間方便手機閱讀",
-                    history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod,
+                    history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod, save_history=False,
                 )
                 if not trimmed_probs:
                     with_cal = _try_attach_cal(trimmed_msg)
                     if with_cal is not None:
+                        final_live_entries = trimmed_entries
                         total_count = len(trimmed_entries)
             else:
                 trimmed_objs = pkg_objs[:-1]
@@ -1793,6 +1810,8 @@ def cmd_local(args):
             message = with_cal
         else:
             print(f"⚠️ 行事曆：{cal_note}", file=sys.stderr)
+    if live_entries:
+        format_mod.remember(history_path, [e["ident"] for e in final_live_entries], header, time.time())
     if args.json:
         print(json.dumps({"header": header, "packages_count": total_count, "message": message}, ensure_ascii=False, indent=2))
         return 0

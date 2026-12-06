@@ -584,11 +584,17 @@ describe('dorm beds', () => {
         address: 'No. 10, Jiaoxi Rd, Jiaoxi Township, Yilan County, Taiwan 262',
       })).toBe(false);
     }
-    // Search URL appends Taiwan for small domestic towns so Google does not confuse them
+    // Search URL appends Taiwan for small domestic towns so Google does not confuse them (e.g. Jinshan, Taitung)
     expect(buildHotelSearchUrl({ city: 'Jiaoxi', checkIn: '2026-12-12', checkOut: '2026-12-13', currency: 'TWD', country: 'TW' }))
       .toContain('Jiaoxi+Taiwan');
-    // Taiwan addresses parse clean district/township names instead of "Taiwan 262"
+    expect(buildHotelSearchUrl({ city: 'Jinshan', checkIn: '2026-12-12', checkOut: '2026-12-13', currency: 'TWD', country: 'TW' }))
+      .toContain('Jinshan+Taiwan');
+    expect(buildHotelSearchUrl({ city: 'Taitung', checkIn: '2026-12-12', checkOut: '2026-12-13', currency: 'TWD', country: 'TW' }))
+      .toContain('Taitung+Taiwan');
+    // Taiwan addresses parse clean district/township names (English postcode after/before Taiwan, and Chinese format)
     expect(hotelArea('No. 10, Jiaoxi Rd, Jiaoxi Township, Yilan County, Taiwan 262')).toEqual({ label: '礁溪', postcode: 262 });
     expect(hotelArea('No. 88, Guangming Rd, Beitou District, Taipei City, Taiwan 112')).toEqual({ label: '北投區', postcode: 112 });
+    expect(hotelArea('No. 10, Jiaoxi Rd, Jiaoxi Township, Yilan County 262, Taiwan')).toEqual({ label: '礁溪', postcode: 262 });
+    expect(hotelArea('262宜蘭縣礁溪鄉礁溪路五段10號')).toEqual({ label: '礁溪', postcode: 262 });
   });
 });

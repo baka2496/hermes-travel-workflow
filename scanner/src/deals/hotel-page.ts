@@ -352,6 +352,7 @@ const SEARCH_AREAS: Record<string, string> = {
   Okinawa: 'Naha', Tokyo: 'Tokyo 23 wards',
   Jiaoxi: 'Jiaoxi Taiwan', Beitou: 'Beitou Taipei', Wulai: 'Wulai Taiwan', Tamsui: 'Tamsui Taiwan',
   Jinshan: 'Jinshan Taiwan', Jiufen: 'Jiufen Taiwan', Luodong: 'Luodong Taiwan', Suao: 'Suao Taiwan',
+  Yilan: 'Yilan Taiwan', Hualien: 'Hualien Taiwan', Taitung: 'Taitung Taiwan', Penghu: 'Penghu Taiwan',
   Kenting: 'Kenting Taiwan', 'Sun Moon Lake': 'Sun Moon Lake Taiwan', Cingjing: 'Cingjing Taiwan', Alishan: 'Alishan Taiwan',
 };
 export const searchArea = (city: string) => SEARCH_AREAS[city] ?? city;
@@ -398,11 +399,17 @@ const CITY_NAMES: Record<string, string> = {
 /** A hotel's town or ward from Google's address ("2 Chome-1-29 Uechi, Okinawa, 904-0031, Japan" → 沖繩市) and its postal code. */
 export function hotelArea(address: string): { label: string; postcode: number | null } {
   if (/,?\s*Taiwan(?:\s+\d{3,6})?\s*$/i.test(address)) {
-    const twPost = /Taiwan\s+(\d{3})/i.exec(address);
-    const parts = address.replace(/,?\s*Taiwan(?:\s+\d{3,6})?\s*$/i, '').split(/,\s*/).map(p => p.trim()).filter(Boolean);
+    const twPost = /(?:Taiwan\s+(\d{3})|(\d{3})(?:\d{0,3})?,?\s*Taiwan)/i.exec(address);
+    const postcode = twPost ? Number(twPost[1] ?? twPost[2]) : null;
+    const parts = address.replace(/,?\s*Taiwan(?:\s+\d{3,6})?\s*$/i, '').split(/,\s*/).map(p => p.replace(/\s+\d{3,6}$/, '').trim()).filter(Boolean);
     const districtPart = parts.find(p => /\b(Township|District|City)\b/i.test(p)) ?? parts.at(-1) ?? '';
     const cleaned = districtPart.replace(/\s+(Township|District|City|County)$/i, '').replace(/['’]/g, '').trim();
-    return { label: PLACE_NAMES[cleaned] ?? cleaned, postcode: twPost ? Number(twPost[1]) : null };
+    return { label: PLACE_NAMES[cleaned] ?? (cleaned || '位置未確認'), postcode };
+  }
+  const twZh = /^(\d{3,6})?\s*([^\s,，]{2,4}[縣市])([^\s,，]{2,4}[鄉鎮市區])/.exec(address.trim());
+  if (twZh) {
+    const postcode = twZh[1] ? Number(twZh[1].slice(0, 3)) : null;
+    return { label: twZh[3]!.replace(/[鄉鎮]$/, ''), postcode };
   }
   const postal = /(\d{3})-\d{4}/.exec(address);
   // The town comes right before the part holding the postal code: "Naha, Okinawa 900-0032" (that part

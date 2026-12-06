@@ -1133,6 +1133,7 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         # Merged 3 packages sorted cheapest-first: 小森林民宿 (2100), 礁溪平價湯旅 (2650), 宜蘭青旅雙人館 (3100)
         self.assertIn("3 個方案，點連結就能訂", out)
         self.assertIn("① 小森林民宿", out)
+        self.assertIn("03-988-0001", out)  # static place's phone stays visible in merged output
         self.assertIn("② 礁溪平價湯旅｜雙人房", out)
         self.assertIn("③ 宜蘭青旅雙人館｜標準雙人房", out)
         self.assertIn("總計 NT$2,650（預算剩 NT$850）", out)
@@ -1143,6 +1144,32 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         # Must pass phone-check.py with 0 problems
         phone_check = travel.load_module("phone_check", "phone-check.py")
         self.assertEqual(phone_check.check(out)["problems"], [])
+
+        # _taiwan_live_areas maps known sub-areas and never passes unknown areas raw to the scanner
+        self.assertEqual(travel._taiwan_live_areas("瑞芳", None, {}, 1), ["九份"])
+        self.assertEqual(travel._taiwan_live_areas("新莊", None, {}, 1), ["新北"])
+        self.assertEqual(travel._taiwan_live_areas("未知小村", None, {}, 1), [])
+
+        # Live hotels + calendar conflict: only the final sent packages are remembered in history
+        cal_hist = shared / "recommended_cal.json"
+        buf_cal = io.StringIO()
+        with mock.patch.object(prices_mod, "read_all", return_value=[
+            ("https://forest.example/rooms", ("小森林民宿", ["雙人房 假日 NT$2,100"], ["03-988-0001"]), None),
+        ]), mock.patch.object(travel, "check_calendar_conflict", return_value="12/12 家庭聚餐"), contextlib.redirect_stdout(buf_cal):
+            rc_cal = travel.main([
+                "local", "--area", "礁溪", "--date", next_sat, "--nights", "1", "--guests", "2",
+                "--budget", "3500", "--hermes-root", str(d), "--places", str(places_db),
+                "--preferences", str(shared / "preferences.json"), "--history", str(cal_hist),
+                "--raw-hotels-output", str(raw_hotels),
+            ])
+        self.assertEqual(rc_cal, 0)
+        cal_out = buf_cal.getvalue()
+        self.assertIn("⚠️ 行事曆：", cal_out)
+        self.assertEqual(phone_check.check(cal_out)["problems"], [])
+        saved_hist = json.loads(cal_hist.read_text(encoding="utf-8"))
+        # History count matches actually sent packages (2 if trimmed for phone lines, else 3)
+        sent_marks = sum(1 for m in ("① ", "② ", "③ ") if m in cal_out)
+        self.assertEqual(len(saved_hist), sent_marks)
 
         # Even when places.db has 0 candidates for an area (e.g. 台中), live Google Hotels still delivers 3 options
         empty_db = shared / "empty_places.db"
