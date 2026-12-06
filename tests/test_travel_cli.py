@@ -994,12 +994,13 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         from unittest import mock
         import io, contextlib
         prices_mod = travel.load_module("page_prices", "page-prices.py")
+        next_sat = travel.next_saturday()
         buf = io.StringIO()
         with mock.patch.object(prices_mod, "read_all", side_effect=fake_read_all), \
              mock.patch.object(travel, "check_calendar_conflict", return_value=None), \
              contextlib.redirect_stdout(buf):
             rc = travel.main([
-                "local", "--date", "2026-12-12", "--nights", "1", "--guests", "2", "--budget", "1000",
+                "local", "--date", next_sat, "--nights", "1", "--guests", "2", "--budget", "1000",
                 "--hermes-root", str(d), "--places", str(places_db), "--preferences", str(shared / "preferences.json"),
                 "--history", str(shared / "recommended.json"),
             ])
@@ -1009,6 +1010,37 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         self.assertIn("平價步道A", out)
         self.assertIn("平價漁港B", out)
         self.assertIn("平價老街C", out)
+
+        # Network errors on all overnight pages must NOT falsely trigger day-trip fallback
+        buf_err = io.StringIO()
+        with mock.patch.object(prices_mod, "read_all", side_effect=lambda urls, _a: [(u, None, "timeout") for u in urls]), \
+             mock.patch.object(travel, "check_calendar_conflict", return_value=None), \
+             contextlib.redirect_stderr(buf_err):
+            rc_err = travel.main([
+                "local", "--date", next_sat, "--nights", "1", "--guests", "2", "--budget", "1000",
+                "--hermes-root", str(d), "--places", str(places_db), "--preferences", str(shared / "preferences.json"),
+                "--history", str(shared / "recommended.json"),
+            ])
+        self.assertEqual(rc_err, 1)
+
+        # Price-aware sorting puts an affordable cached inn ahead of expensive hotels
+        many = [
+            {"name": f"豪華飯店{i}", "area": "北投", "kind": "住宿", "official": f"https://lux{i}.example/rooms",
+             "price_page": f"https://lux{i}.example/rooms", "phone": "", "prices": ["雙人房 假日 NT$15,000"],
+             "free": False, "checked_at": today, "added_at": today, "status": "ok"}
+            for i in range(12)
+        ] + [
+            {"name": "平價小宿", "area": "礁溪", "kind": "住宿", "official": "https://cheap.example/rooms",
+             "price_page": "https://cheap.example/rooms", "phone": "", "prices": ["雙人房 假日 NT$2,200"],
+             "free": False, "checked_at": today, "added_at": today, "status": "ok"}
+        ]
+        selected = travel._select_local_candidates(
+            places_mod, many, [],
+            prefs={"origin": "新北市新莊區"}, effective_kind="住宿", area=None, name_filter=None,
+            nights=1, guests=2, is_weekend=True, trip_date=dt.date.fromisoformat(next_sat),
+            cheaper_than=6000, budget=None, limit=9,
+        )
+        self.assertEqual(selected[0]["name"], "平價小宿")
 
 
 if __name__ == "__main__":

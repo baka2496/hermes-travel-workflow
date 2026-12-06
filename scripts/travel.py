@@ -1404,11 +1404,12 @@ def cmd_local(args):
     def _collect_packages(cand_list, cur_nights):
         urls = [c["price_page"] for c in cand_list]
         fetched = prices_mod.read_all(urls, fetch_args)
-        pkgs, reasons = [], set()
+        pkgs, reasons, readable = [], set(), 0
         for cand, (url, page, err) in zip(cand_list, fetched):
             if err or page is None:
                 reasons.add("其他候選頁今天讀不到價格")
                 continue
+            readable += 1
             _title, price_lines, phones = page
             phone = (phones[0].split()[-1] if phones else "") or None
             phone_source = url if phone else None
@@ -1439,14 +1440,16 @@ def cmd_local(args):
                     reasons.add("其他候選比原方案貴或未符合價格門檻")
                 else:
                     reasons.add("其他候選頁今天沒找到符合條件的價格")
-        return pkgs, reasons
+        return pkgs, reasons, readable
 
-    all_pkg_objs, skip_reasons = _collect_packages(cands, nights)
+    all_pkg_objs, skip_reasons, readable_count = _collect_packages(cands, nights)
 
-    # 2026-12-06: when an overnight budget/price cap (e.g. --nights 1 --budget 1000) fits 0 hotels,
-    # automatically fall back to day-trip options (nights=0) instead of failing and asking the user.
+    # 2026-12-06: when an overnight budget/price cap (e.g. --nights 1 --budget 1000) fits 0 hotels
+    # despite reading live overnight pages, automatically fall back to day-trip options (nights=0).
     daytrip_fallback = False
-    if not all_pkg_objs and nights > 0 and (budget is not None or args.cheaper_than is not None) and not name_filter and not args.html_file:
+    if (not all_pkg_objs and readable_count > 0 and nights > 0
+            and (budget is not None or args.cheaper_than is not None)
+            and not name_filter and not args.html_file):
         day_cands = _select_local_candidates(
             places_mod, all_places, history,
             prefs=prefs, effective_kind=None, area=args.area, name_filter=None,
@@ -1454,7 +1457,7 @@ def cmd_local(args):
             cheaper_than=args.cheaper_than, budget=budget, limit=args.limit,
         )
         if day_cands:
-            day_pkgs, day_reasons = _collect_packages(day_cands, 0)
+            day_pkgs, day_reasons, _ = _collect_packages(day_cands, 0)
             if day_pkgs:
                 all_pkg_objs, skip_reasons = day_pkgs, day_reasons
                 nights, checkout_iso, effective_kind = 0, None, None
@@ -1506,7 +1509,8 @@ def cmd_local(args):
     # Header & concise user-facing few_reason (no internal jargon, single primary reason)
     date_label = f"{short_date(date_iso)}–{short_date(checkout_iso)}" if checkout_iso else short_date(date_iso)
     area_label = args.area or name_filter or ("一日遊" if daytrip_fallback else (effective_kind or "週末出遊"))
-    header = (f"{date_label} {area_label} {guests}人（預算內無過夜改一日遊）"
+    fallback_note = "預算內無過夜改一日遊" if budget is not None else "無更便宜過夜改一日遊"
+    header = (f"{date_label} {area_label} {guests}人（{fallback_note}）"
               if daytrip_fallback else f"{date_label} {area_label} {guests}人")
     default_reason = (f"地點庫中「{name_filter}」僅有這 {len(pkg_objs)} 間"
                       if name_filter else "目前能查到官網價的僅此幾家")
