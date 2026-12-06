@@ -574,4 +574,27 @@ describe('dorm beds', () => {
     expect(tokyoCache.needsRefresh).toBe(false);
     expect(tokyoCache.picks.map(p => p.hotel.name)).toEqual(['APA Hotel Asakusa', '東横INN板橋駅前']);
   });
+
+  it('supports Taiwan domestic towns (Jiaoxi, Beitou, Wulai, Sun Moon Lake) without wrong-country rejection and parses Taiwan areas', () => {
+    for (const city of ['Jiaoxi', 'Beitou', 'Wulai', 'Tamsui', 'Sun Moon Lake', '礁溪', '北投', '烏來', '日月潭']) {
+      expect(expectedCountryCode(city)).toBe('tw');
+      expect(isWrongCountryHotel(city, {
+        name: 'Jiaoxi Hot Spring Hotel',
+        sites: [{ url: 'https://www.booking.com/hotel/tw/jiaoxi-spring.zh-tw.html?xfc=TWD' }],
+        address: 'No. 10, Jiaoxi Rd, Jiaoxi Township, Yilan County, Taiwan 262',
+      })).toBe(false);
+    }
+    // Search URL appends Taiwan for small domestic towns so Google does not confuse them (e.g. Jinshan, Taitung)
+    expect(buildHotelSearchUrl({ city: 'Jiaoxi', checkIn: '2026-12-12', checkOut: '2026-12-13', currency: 'TWD', country: 'TW' }))
+      .toContain('Jiaoxi+Taiwan');
+    expect(buildHotelSearchUrl({ city: 'Jinshan', checkIn: '2026-12-12', checkOut: '2026-12-13', currency: 'TWD', country: 'TW' }))
+      .toContain('Jinshan+Taiwan');
+    expect(buildHotelSearchUrl({ city: 'Taitung', checkIn: '2026-12-12', checkOut: '2026-12-13', currency: 'TWD', country: 'TW' }))
+      .toContain('Taitung+Taiwan');
+    // Taiwan addresses parse clean district/township names (English postcode after/before Taiwan, and Chinese format)
+    expect(hotelArea('No. 10, Jiaoxi Rd, Jiaoxi Township, Yilan County, Taiwan 262')).toEqual({ label: '礁溪', postcode: 262 });
+    expect(hotelArea('No. 88, Guangming Rd, Beitou District, Taipei City, Taiwan 112')).toEqual({ label: '北投區', postcode: 112 });
+    expect(hotelArea('No. 10, Jiaoxi Rd, Jiaoxi Township, Yilan County 262, Taiwan')).toEqual({ label: '礁溪', postcode: 262 });
+    expect(hotelArea('262宜蘭縣礁溪鄉礁溪路五段10號')).toEqual({ label: '礁溪', postcode: 262 });
+  });
 });

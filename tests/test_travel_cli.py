@@ -997,6 +997,7 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         next_sat = travel.next_saturday()
         buf = io.StringIO()
         with mock.patch.object(prices_mod, "read_all", side_effect=fake_read_all), \
+             mock.patch.object(travel, "fetch_live_taiwan_hotels", return_value={"status": "no_hotels", "hotels": []}), \
              mock.patch.object(travel, "check_calendar_conflict", return_value=None), \
              contextlib.redirect_stdout(buf):
             rc = travel.main([
@@ -1011,9 +1012,10 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
         self.assertIn("平價漁港B", out)
         self.assertIn("平價老街C", out)
 
-        # Network errors on all overnight pages must NOT falsely trigger day-trip fallback
+        # Network errors on all overnight pages + unavailable live hotels must NOT falsely trigger day-trip fallback
         buf_err = io.StringIO()
         with mock.patch.object(prices_mod, "read_all", side_effect=lambda urls, _a: [(u, None, "timeout") for u in urls]), \
+             mock.patch.object(travel, "fetch_live_taiwan_hotels", return_value={"status": "error", "hotels": []}), \
              mock.patch.object(travel, "check_calendar_conflict", return_value=None), \
              contextlib.redirect_stderr(buf_err):
             rc_err = travel.main([
@@ -1041,6 +1043,148 @@ class ReplyCheckTravelIntegrationTests(unittest.TestCase):
             cheaper_than=6000, budget=None, limit=9,
         )
         self.assertEqual(selected[0]["name"], "平價小宿")
+
+    def test_local_overnight_supplements_with_live_google_hotels_and_filters_budget(self):
+        import datetime as dt
+        import io
+        import contextlib
+        from unittest import mock
+
+        travel = load_travel()
+        d = Path(scratch.new_dir("travel-live-tw-hotels"))
+        shared = d / "shared" / "travel-workflow"
+        shared.mkdir(parents=True)
+        (shared / "preferences.json").write_text(
+            json.dumps({
+                "traveler_count": 2,
+                "origin": "新北市新莊區",
+                "public_transit": False,
+                "hot_spring_stay": {"disqualified": ["黑名單溫泉（評價差）"]},
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        today = dt.date.today().isoformat()
+        next_sat = travel.next_saturday()
+        next_sun = (dt.date.fromisoformat(next_sat) + dt.timedelta(days=1)).isoformat()
+
+        # Static places.db only has 1 affordable inn (小森林民宿 NT$2,100)
+        places_db = shared / "places.db"
+        places_mod = travel.load_module("places", "places.py")
+        places_mod.write_places(places_db, [
+            {"name": "小森林民宿", "area": "礁溪", "kind": "住宿", "official": "https://forest.example/rooms",
+             "price_page": "https://forest.example/rooms", "phone": "03-988-0001", "prices": ["雙人房 假日 NT$2,100"],
+             "free": False, "checked_at": today, "added_at": today, "status": "ok"},
+        ])
+        evidence = travel.load_module("page_evidence", "page_evidence.py")
+        evidence.save_snapshot(d, "https://forest.example/rooms", "雙人房 假日 NT$2,100\n電話：03-988-0001")
+
+        # Simulated `deals hotels 礁溪` output: 1 disqualified, 1 duplicate, 2 valid affordable, 1 over budget
+        raw_hotels = d / "raw_jiaoxi_hotels.txt"
+        raw_hotels.write_text(
+            "🏨 *礁溪 住宿*\n12/12(六)–12/13(日)・1 晚\n\n"
+            "1. [黑名單溫泉](https://www.google.com/travel/search?q=bad)\n"
+            "⭐4.0・雙人房・📍礁溪\n"
+            "每晚含稅 NT$1,800\n"
+            "在 [Booking](https://www.booking.com/hotel/tw/bad-spring.zh-tw.html) 訂\n"
+            "1晚 NT$1,800\n"
+            "每人 NT$900\n\n"
+            "2. [小森林民宿](https://www.google.com/travel/search?q=dup)\n"
+            "⭐4.4・雙人房・📍礁溪\n"
+            "每晚含稅 NT$2,200\n"
+            "在 [Booking](https://www.booking.com/hotel/tw/forest.zh-tw.html) 訂\n"
+            "1晚 NT$2,200\n\n"
+            "3. [礁溪平價湯旅](https://www.google.com/travel/search?q=cheap1)\n"
+            "⭐4.3・雙人房・📍礁溪\n"
+            "每晚含稅 NT$2,650\n"
+            "在 [Booking](https://www.booking.com/hotel/tw/jiaoxi-cheap1.zh-tw.html?gclid=dropme) 訂\n"
+            "1晚 NT$2,650\n"
+            "每人 NT$1,325\n\n"
+            "4. [宜蘭青旅雙人館](https://www.google.com/travel/search?q=cheap2)\n"
+            "⭐4.5・標準雙人房・📍礁溪\n"
+            "每晚含稅 NT$3,100\n"
+            "在 [Agoda](https://www.agoda.com/yilan-inn/hotel/yilan-tw.html) 訂\n"
+            "1晚 NT$3,100\n\n"
+            "5. [礁溪超貴渡假村](https://www.google.com/travel/search?q=exp)\n"
+            "⭐4.8・豪華雙人房・📍礁溪\n"
+            "每晚含稅 NT$7,500\n"
+            "在 [Booking](https://www.booking.com/hotel/tw/expensive.zh-tw.html) 訂\n"
+            "1晚 NT$7,500\n",
+            encoding="utf-8",
+        )
+
+        # Verify parse_deals_hotels parses Taiwan hotels cleanly (no wrong-country rejection)
+        parsed = travel.parse_deals_hotels(raw_hotels.read_text(encoding="utf-8"), "礁溪", next_sat, next_sun, 2)
+        self.assertEqual(parsed["status"], "ok")
+        self.assertEqual(len(parsed["hotels"]), 5)
+
+        prices_mod = travel.load_module("page_prices", "page-prices.py")
+        buf = io.StringIO()
+        with mock.patch.object(prices_mod, "read_all", return_value=[
+            ("https://forest.example/rooms", ("小森林民宿", ["雙人房 假日 NT$2,100"], ["03-988-0001"]), None),
+        ]), mock.patch.object(travel, "check_calendar_conflict", return_value=None), contextlib.redirect_stdout(buf):
+            rc = travel.main([
+                "local", "--area", "礁溪", "--date", next_sat, "--nights", "1", "--guests", "2",
+                "--budget", "3500", "--hermes-root", str(d), "--places", str(places_db),
+                "--preferences", str(shared / "preferences.json"), "--history", str(shared / "recommended.json"),
+                "--raw-hotels-output", str(raw_hotels),
+            ])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        # Merged 3 packages sorted cheapest-first: 小森林民宿 (2100), 礁溪平價湯旅 (2650), 宜蘭青旅雙人館 (3100)
+        self.assertIn("3 個方案，點連結就能訂", out)
+        self.assertIn("① 小森林民宿", out)
+        self.assertIn("03-988-0001", out)  # static place's phone stays visible in merged output
+        self.assertIn("② 礁溪平價湯旅｜雙人房", out)
+        self.assertIn("③ 宜蘭青旅雙人館｜標準雙人房", out)
+        self.assertIn("總計 NT$2,650（預算剩 NT$850）", out)
+        self.assertIn("[Booking](https://www.booking.com/hotel/tw/jiaoxi-cheap1.zh-tw.html)", out)
+        self.assertNotIn("gclid=dropme", out)
+        self.assertNotIn("黑名單溫泉", out)
+        self.assertNotIn("礁溪超貴渡假村", out)
+        # Must pass phone-check.py with 0 problems
+        phone_check = travel.load_module("phone_check", "phone-check.py")
+        self.assertEqual(phone_check.check(out)["problems"], [])
+
+        # _taiwan_live_areas maps known sub-areas and never passes unknown areas raw to the scanner
+        self.assertEqual(travel._taiwan_live_areas("瑞芳", None, {}, 1), ["九份"])
+        self.assertEqual(travel._taiwan_live_areas("新莊", None, {}, 1), ["新北"])
+        self.assertEqual(travel._taiwan_live_areas("未知小村", None, {}, 1), [])
+
+        # Live hotels + calendar conflict: only the final sent packages are remembered in history
+        cal_hist = shared / "recommended_cal.json"
+        buf_cal = io.StringIO()
+        with mock.patch.object(prices_mod, "read_all", return_value=[
+            ("https://forest.example/rooms", ("小森林民宿", ["雙人房 假日 NT$2,100"], ["03-988-0001"]), None),
+        ]), mock.patch.object(travel, "check_calendar_conflict", return_value="12/12 家庭聚餐"), contextlib.redirect_stdout(buf_cal):
+            rc_cal = travel.main([
+                "local", "--area", "礁溪", "--date", next_sat, "--nights", "1", "--guests", "2",
+                "--budget", "3500", "--hermes-root", str(d), "--places", str(places_db),
+                "--preferences", str(shared / "preferences.json"), "--history", str(cal_hist),
+                "--raw-hotels-output", str(raw_hotels),
+            ])
+        self.assertEqual(rc_cal, 0)
+        cal_out = buf_cal.getvalue()
+        self.assertIn("⚠️ 行事曆：", cal_out)
+        self.assertEqual(phone_check.check(cal_out)["problems"], [])
+        saved_hist = json.loads(cal_hist.read_text(encoding="utf-8"))
+        # History count matches actually sent packages (2 if trimmed for phone lines, else 3)
+        sent_marks = sum(1 for m in ("① ", "② ", "③ ") if m in cal_out)
+        self.assertEqual(len(saved_hist), sent_marks)
+
+        # Even when places.db has 0 candidates for an area (e.g. 台中), live Google Hotels still delivers 3 options
+        empty_db = shared / "empty_places.db"
+        places_mod.write_places(empty_db, [])
+        buf_tc = io.StringIO()
+        with mock.patch.object(travel, "check_calendar_conflict", return_value=None), contextlib.redirect_stdout(buf_tc):
+            rc_tc = travel.main([
+                "local", "--area", "台中", "--date", next_sat, "--nights", "1", "--guests", "2",
+                "--budget", "3500", "--hermes-root", str(d), "--places", str(empty_db),
+                "--preferences", str(shared / "preferences.json"), "--history", str(shared / "recommended2.json"),
+                "--raw-hotels-output", str(raw_hotels),
+            ])
+        self.assertEqual(rc_tc, 0)
+        self.assertIn("3 個方案，點連結就能訂", buf_tc.getvalue())
+        self.assertEqual(phone_check.check(buf_tc.getvalue())["problems"], [])
 
 
 if __name__ == "__main__":

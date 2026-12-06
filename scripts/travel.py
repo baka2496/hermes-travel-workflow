@@ -26,8 +26,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
@@ -417,8 +418,8 @@ def clean_booking_url(url):
 
 
 _TAIWAN_DEST_RE = re.compile(
-    r"\b(taiwan|taipei|new taipei|taichung|tainan|kaohsiung|hualien|taitung|yilan|kenting|penghu|kinmen|matsu|chiayi|nantou|hsinchu|keelung|miaoli|taoyuan)\b"
-    r"|台灣|臺灣|台北|臺北|新北|台中|臺中|台南|臺南|高雄|花蓮|台東|臺東|宜蘭|墾丁",
+    r"\b(taiwan|taipei|new taipei|beitou|wulai|tamsui|jinshan|jiufen|jiaoxi|luodong|suao|taichung|tainan|kaohsiung|hualien|taitung|yilan|kenting|penghu|kinmen|matsu|chiayi|alishan|nantou|sun moon lake|cingjing|hsinchu|keelung|miaoli|taoyuan)\b"
+    r"|台灣|臺灣|台北|臺北|新北|北投|烏來|淡水|金山|九份|礁溪|羅東|蘇澳|台中|臺中|台南|臺南|高雄|花蓮|台東|臺東|宜蘭|墾丁|澎湖|日月潭|清境|阿里山",
     re.I,
 )
 # Exclude CJK place names overlapping Japanese wards/cities (台東區=Taito, 板橋區=Itabashi, 高雄=Takao).
@@ -1345,6 +1346,147 @@ def _select_local_candidates(places_mod, all_places, history, *, prefs, effectiv
     return _pick_from(all_places, area, name_filter)
 
 
+def parse_deals_hotels(raw_text, city, checkin_date, checkout_date, guests):
+    """Parse `deals hotels` stdout into structured hotel data (no flight requirement)."""
+    parsed = parse_deals_plan(raw_text, city, checkin_date, checkout_date, guests)
+    if parsed["status"] == "rate_limited":
+        return parsed
+    rooms_needed = max(1, (max(1, int(guests or 2)) + 1) // 2)
+    nights = parsed["nights"]
+    for h in parsed["hotels"]:
+        if h.get("stay_total") is None and h.get("nightly") is not None:
+            h["stay_total"] = h["nightly"] * nights * rooms_needed
+    if parsed["hotels"]:
+        parsed["status"] = "ok"
+        parsed["reason"] = None
+    else:
+        parsed["status"] = "no_hotels"
+        parsed["reason"] = "未讀到住宿價格"
+    return parsed
+
+
+_TW_SCANNER_AREAS = (
+    "礁溪", "羅東", "蘇澳", "宜蘭", "北投", "烏來", "淡水", "金山", "九份", "台北", "新北",
+    "桃園", "新竹", "苗栗", "台中", "日月潭", "清境", "南投", "阿里山", "嘉義", "台南",
+    "高雄", "墾丁", "花蓮", "台東", "澎湖",
+)
+
+
+_TW_AREA_ALIASES = {
+    "瑞芳": "九份", "平溪": "九份", "萬里": "金山", "三芝": "淡水", "八里": "淡水",
+    "板橋": "新北", "新莊": "新北", "三峽": "新北", "中和": "新北", "永和": "新北", "林口": "新北",
+    "頭城": "宜蘭", "冬山": "宜蘭", "五結": "宜蘭", "三星": "宜蘭", "員山": "宜蘭",
+    "埔里": "南投", "溪頭": "南投", "魚池": "日月潭", "恆春": "墾丁", "關山": "台東", "池上": "台東", "知本": "台東",
+}
+
+
+def _taiwan_live_areas(area, effective_kind, prefs, nights):
+    """Map requested local area/preferences to 1-2 scanner-supported Taiwan hotel search areas.
+    Never passes unmapped areas raw to the scanner so Taiwan cache/profile isolation always holds."""
+    if area:
+        cleaned = area.strip().replace("臺", "台")
+        for kw in _TW_SCANNER_AREAS:
+            if kw in cleaned:
+                return [kw]
+        for alias, target in _TW_AREA_ALIASES.items():
+            if alias in cleaned:
+                return [target]
+        return []
+    origin = prefs.get("origin") or (prefs.get("transport_mode", {}).get("origin") if isinstance(prefs.get("transport_mode"), dict) else "")
+    if nights <= 1 and _NORTH_ORIGIN_RE.search(str(origin or "")):
+        return ["礁溪", "北投"] if effective_kind == "溫泉" else ["礁溪", "台北"]
+    return ["宜蘭", "台中"]
+
+
+def fetch_live_taiwan_hotels(area, checkin_iso, checkout_iso, guests, hermes_root, *, raw_output=None, timeout=90):
+    """Query live Taiwan Google Hotels / Booking via scanner `hotels` command (no Google Flights)."""
+    if raw_output:
+        raw_text = Path(raw_output).read_text(encoding="utf-8", errors="replace")
+        return parse_deals_hotels(raw_text, area, checkin_iso, checkout_iso, guests)
+    cmd, sdir = resolve_scanner_cmd(hermes_root)
+    if not cmd:
+        return {"status": "unavailable", "reason": "找不到飯店掃描器", "hotels": []}
+    try:
+        proc = subprocess.run(
+            [*cmd, "hotels", area, checkin_iso, checkout_iso, str(guests)],
+            cwd=str(sdir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"status": "error", "reason": f"飯店查詢逾時或失敗：{exc}", "hotels": []}
+    combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+    return parse_deals_hotels(combined, area, checkin_iso, checkout_iso, guests)
+
+
+def _format_live_hotel_entry(hotel, *, query_area, prefs, budget, format_mod):
+    """Convert one live Google Hotels / Booking entry into a verified local package dict."""
+    total = hotel.get("stay_total")
+    if total is None or total <= 0:
+        return None
+    name = (hotel.get("name") or "").strip()
+    if not name:
+        return None
+    booking_url = clean_booking_url(hotel.get("booking_url") or hotel.get("google_url") or "")
+    if not booking_url:
+        return None
+    if budget is not None:
+        diff = budget - total
+        tail = f"預算剩 {money(diff)}" if diff >= 0 else f"超出預算 {money(-diff)}"
+        total_line = f"總計 {money(total)}（{tail}）"
+    else:
+        total_line = f"總計 {money(total)}"
+    room = hotel.get("room_type") if hotel.get("room_confirmed") else None
+    area_lbl = (hotel.get("area") or "").strip()
+    if not area_lbl or area_lbl == "位置未確認":
+        area_lbl = query_area
+    transport = transport_text(prefs, area_lbl)
+    note = f"⭐{hotel['rating']}" if hotel.get("rating") else None
+    site_lbl = (hotel.get("site_name") or "訂房").strip()
+    maps_url = f"https://www.google.com/maps/search/?api=1&query={quote(name)}"
+    links = f"📍 [地圖]({maps_url}) 🏨 [{site_lbl}]({booking_url})"
+    ident = format_mod.place_identity(name, booking_url, None, area_lbl)
+    return {
+        "total": total,
+        "place": name,
+        "room": room,
+        "total_line": total_line,
+        "transport": transport,
+        "note": note,
+        "links": links,
+        "phone": None,
+        "ident": ident,
+        "source": "live",
+    }
+
+
+def _render_merged_packages(header, entries, *, few_reason, history_path, for_clarify, format_mod, save_history=False):
+    """Render mixed static + live verified packages in format-plan.py's exact phone-width card format."""
+    entries = sorted(entries, key=lambda e: e["total"])[:len(format_mod.MARKS)]
+    now = time.time()
+    identities = [e["ident"] for e in entries]
+    few = (few_reason or "").strip()
+    problems = format_mod.repeat_problems(identities, format_mod.read_history(history_path), now, few)
+    if problems:
+        return None, problems
+    lines = [f"{header}｜{few}" if few else f"{header}｜{len(entries)} 個方案，點連結就能訂"]
+    for mark, entry in zip(format_mod.MARKS, entries):
+        lines.append(f"{mark} {entry['place']}" + (f"｜{entry['room']}" if entry.get("room") else ""))
+        lines.append(entry["total_line"])
+        lines.append("｜".join(p for p in (f"交通：{entry['transport']}", entry.get("note")) if p))
+        lines.append(entry["links"])
+        if not entry.get("phone"):
+            lines.append(format_mod.NO_PHONE)
+    message = "\n".join(lines)
+    problems = format_mod.checked(message, for_clarify)
+    if not problems and save_history:
+        format_mod.remember(history_path, identities, header, now)
+    return message, problems
+
+
 def cmd_local(args):
     root = Path(args.hermes_root or default_hermes_root())
     shared = root / "shared" / "travel-workflow"
@@ -1367,6 +1509,7 @@ def cmd_local(args):
 
     effective_kind = normalize_kind(args.kind) or ("住宿" if nights > 0 else None)
     all_places = places_mod.read_places(places_path)
+    disq_names = []
     if nights > 0:
         disq = (prefs.get("hot_spring_stay") or {}).get("disqualified") or []
         disq_names = [re.split(r"[（(]", str(d))[0].strip() for d in disq if str(d).strip()]
@@ -1374,6 +1517,13 @@ def cmd_local(args):
             all_places = [p for p in all_places if not any(dn and dn in (p.get("name") or "") for dn in disq_names)]
     history = format_mod.read_history(history_path)
     name_filter = getattr(args, "name", None)
+    raw_hotels_output = getattr(args, "raw_hotels_output", None)
+    can_live_hotels = (
+        nights > 0
+        and checkout_iso is not None
+        and not name_filter
+        and (bool(raw_hotels_output) or not args.html_file)
+    )
 
     cands = _select_local_candidates(
         places_mod, all_places, history,
@@ -1381,7 +1531,7 @@ def cmd_local(args):
         nights=nights, guests=guests, is_weekend=is_weekend, trip_date=trip_date_obj,
         cheaper_than=args.cheaper_than, budget=budget, limit=args.limit,
     )
-    if not cands:
+    if not cands and not can_live_hotels:
         parts = [f"地區={args.area or '不限'}", f"類型={effective_kind or '不限'}"]
         if name_filter:
             parts.insert(0, f"名稱={name_filter}")
@@ -1442,12 +1592,116 @@ def cmd_local(args):
                     reasons.add("其他候選頁今天沒找到符合條件的價格")
         return pkgs, reasons, readable
 
-    all_pkg_objs, skip_reasons, readable_count = _collect_packages(cands, nights)
+    all_pkg_objs, skip_reasons, readable_count = _collect_packages(cands, nights) if cands else ([], set(), 0)
+
+    # Filter out any single static package whose cost/link validation fails, keeping up to 3 valid ones
+    common_base = dict(
+        budget=budget, date=date_iso, checkin=date_iso, checkout=checkout_iso,
+        guests=guests, for_clarify=args.for_clarify,
+        hermes_root=root, records=None, preferences=prefs_path if prefs_path.is_file() else None,
+        history=history_path, official=None, booking=None, booking_label=None,
+        phone=None, phone_source=None,
+    )
+
+    def _validate_static(raw_pkgs, cur_common_base):
+        valid_objs, valid_entries, seen, static_notes = [], [], [], []
+        for cand_pkg in raw_pkgs:
+            if len(valid_objs) >= 3:
+                break
+            ident = format_mod.place_identity(cand_pkg.place, cand_pkg.official, cand_pkg.phone)
+            if any(format_mod.same_place(ident, prev) for prev in seen):
+                skip_reasons.add("其餘候選為重複地點")
+                continue
+            probe_args = argparse.Namespace(**{**cur_common_base, **{k: v for k, v in vars(cand_pkg).items() if v not in (None, [])}})
+            if cand_pkg.no_fee_listed:
+                if format_mod.no_fee_problem(cand_pkg.no_fee_listed, SimpleNamespace(**cur_common_base)):
+                    skip_reasons.add("其餘候選未通過官網核對")
+                    continue
+                total_amt = 0
+                total_line = format_mod.NO_FEE_TOTAL
+            else:
+                cost_out, why = format_mod.run_costs(probe_args, static_notes)
+                if why or not cost_out or "（全部未確認）" in cost_out.splitlines()[0]:
+                    skip_reasons.add("其餘候選未通過價格核對")
+                    continue
+                total_amt = format_mod.total_of(cost_out)
+                total_line = cost_out.splitlines()[0].strip()
+            links_out, link_why = format_mod.run_links(probe_args)
+            if link_why:
+                skip_reasons.add("其餘候選連結未通過核對")
+                continue
+            valid_objs.append(cand_pkg)
+            valid_entries.append({
+                "total": total_amt,
+                "place": cand_pkg.place.strip(),
+                "room": cand_pkg.room.strip() if cand_pkg.room else None,
+                "total_line": total_line,
+                "transport": cand_pkg.transport,
+                "note": cand_pkg.note,
+                "links": format_mod.one_line_links(links_out),
+                "phone": cand_pkg.phone,
+                "ident": ident,
+                "source": "static",
+            })
+            seen.append(ident)
+        return valid_objs, valid_entries, seen, static_notes
+
+    pkg_objs, static_entries, seen_identities, static_notes = _validate_static(all_pkg_objs, common_base)
+
+    # 2026-12-06: For domestic Taiwan overnight stays, supplement static places.db with live
+    # Google Hotels / Booking lookups whenever static official pages yield fewer than 3 options.
+    live_entries = []
+    live_checked = False
+    if can_live_hotels and len(pkg_objs) < 3:
+        query_areas = [args.area or "礁溪"] if raw_hotels_output else _taiwan_live_areas(args.area, effective_kind, prefs, nights)
+        for q_area in query_areas:
+            if len(pkg_objs) + len(live_entries) >= 3:
+                break
+            live_res = fetch_live_taiwan_hotels(
+                q_area, date_iso, checkout_iso, guests, root, raw_output=raw_hotels_output,
+            )
+            if live_res["status"] == "rate_limited":
+                skip_reasons.add("即時訂房查詢暫時限流")
+                break
+            if live_res["status"] == "error":
+                skip_reasons.add("即時訂房查詢逾時")
+                break
+            if live_res["status"] in ("ok", "no_hotels"):
+                live_checked = True
+            live_hotels = sorted(
+                live_res.get("hotels") or [],
+                key=lambda h: (0 if h.get("room_confirmed") else 1, h.get("stay_total") or 10**9),
+            )
+            for h in live_hotels:
+                if len(pkg_objs) + len(live_entries) >= 3:
+                    break
+                h_name = (h.get("name") or "").strip()
+                if disq_names and any(dn and dn in h_name for dn in disq_names):
+                    continue
+                total_amt = h.get("stay_total")
+                if total_amt is None or total_amt <= 0:
+                    continue
+                if args.cheaper_than is not None and total_amt >= args.cheaper_than:
+                    skip_reasons.add("其他候選比原方案貴或未符合價格門檻")
+                    continue
+                if budget is not None and total_amt > budget:
+                    skip_reasons.add("其他候選超出預算上限")
+                    continue
+                entry = _format_live_hotel_entry(
+                    h, query_area=q_area, prefs=prefs, budget=budget, format_mod=format_mod,
+                )
+                if not entry:
+                    continue
+                if any(format_mod.same_place(entry["ident"], prev) for prev in seen_identities):
+                    skip_reasons.add("其餘候選為重複地點")
+                    continue
+                live_entries.append(entry)
+                seen_identities.append(entry["ident"])
 
     # 2026-12-06: when an overnight budget/price cap (e.g. --nights 1 --budget 1000) fits 0 hotels
-    # despite reading live overnight pages, automatically fall back to day-trip options (nights=0).
+    # across both static places.db and live Google Hotels, automatically fall back to day-trip options (nights=0).
     daytrip_fallback = False
-    if (not all_pkg_objs and readable_count > 0 and nights > 0
+    if (not pkg_objs and not live_entries and (readable_count > 0 or live_checked) and nights > 0
             and (budget is not None or args.cheaper_than is not None)
             and not name_filter and not args.html_file):
         day_cands = _select_local_candidates(
@@ -1459,51 +1713,19 @@ def cmd_local(args):
         if day_cands:
             day_pkgs, day_reasons, _ = _collect_packages(day_cands, 0)
             if day_pkgs:
-                all_pkg_objs, skip_reasons = day_pkgs, day_reasons
-                nights, checkout_iso, effective_kind = 0, None, None
-                daytrip_fallback = True
-                cal_note = check_calendar_conflict(date_iso, date_iso, root)
+                day_common_base = {**common_base, "checkout": None}
+                day_valid_objs, day_valid_entries, day_seen, day_notes = _validate_static(day_pkgs, day_common_base)
+                if day_valid_objs:
+                    pkg_objs, static_entries, seen_identities, static_notes = day_valid_objs, day_valid_entries, day_seen, day_notes
+                    common_base = day_common_base
+                    skip_reasons = day_reasons
+                    nights, checkout_iso, effective_kind = 0, None, None
+                    daytrip_fallback = True
+                    cal_note = check_calendar_conflict(date_iso, date_iso, root)
 
-    if not all_pkg_objs:
-        print("地點庫候選頁今天都讀不到符合條件的即時價格；請用 web_search 找新官網並用 travel.py add-place 收錄。", file=sys.stderr)
-        return 1
-
-    # Filter out any single package whose cost/link validation fails, keeping up to 3 valid ones
-    common_base = dict(
-        budget=budget, date=date_iso, checkin=date_iso, checkout=checkout_iso,
-        guests=guests, for_clarify=args.for_clarify,
-        hermes_root=root, records=None, preferences=prefs_path if prefs_path.is_file() else None,
-        history=history_path, official=None, booking=None, booking_label=None,
-        phone=None, phone_source=None,
-    )
-    pkg_objs = []
-    seen_identities = []
-    for cand_pkg in all_pkg_objs:
-        if len(pkg_objs) >= 3:
-            break
-        ident = format_mod.place_identity(cand_pkg.place, cand_pkg.official, cand_pkg.phone)
-        if any(format_mod.same_place(ident, prev) for prev in seen_identities):
-            skip_reasons.add("其餘候選為重複地點")
-            continue
-        probe_args = argparse.Namespace(**{**common_base, **{k: v for k, v in vars(cand_pkg).items() if v not in (None, [])}})
-        if cand_pkg.no_fee_listed:
-            if format_mod.no_fee_problem(cand_pkg.no_fee_listed, SimpleNamespace(**common_base)):
-                skip_reasons.add("其餘候選未通過官網核對")
-                continue
-        else:
-            cost_out, why = format_mod.run_costs(probe_args, [])
-            if why or not cost_out or "（全部未確認）" in cost_out.splitlines()[0]:
-                skip_reasons.add("其餘候選未通過價格核對")
-                continue
-        _, link_why = format_mod.run_links(probe_args)
-        if link_why:
-            skip_reasons.add("其餘候選連結未通過核對")
-            continue
-        pkg_objs.append(cand_pkg)
-        seen_identities.append(ident)
-
-    if not pkg_objs:
-        print("地點庫候選頁的即時價格都未通過核對；請用 web_search 找新官網並用 travel.py add-place 收錄。", file=sys.stderr)
+    total_count = len(pkg_objs) + len(live_entries)
+    if total_count == 0:
+        print("地點庫與即時訂房今天都查不到符合條件的價格；請調整預算、日期或地區後重試。", file=sys.stderr)
         return 1
 
     # Header & concise user-facing few_reason (no internal jargon, single primary reason)
@@ -1512,17 +1734,32 @@ def cmd_local(args):
     fallback_note = "預算內無過夜改一日遊" if budget is not None else "無更便宜過夜改一日遊"
     header = (f"{date_label} {area_label} {guests}人（{fallback_note}）"
               if daytrip_fallback else f"{date_label} {area_label} {guests}人")
-    default_reason = (f"地點庫中「{name_filter}」僅有這 {len(pkg_objs)} 間"
-                      if name_filter else "目前能查到官網價的僅此幾家")
+    default_reason = (f"地點庫中「{name_filter}」僅有這 {total_count} 間"
+                      if name_filter else "目前能查到確認價的僅此幾家")
     primary_reason = next(iter(sorted(skip_reasons)), default_reason)
-    few_reason = f"只有 {len(pkg_objs)} 間符合，因為{primary_reason}" if len(pkg_objs) < 3 else None
+    few_reason = f"只有 {total_count} 間符合，因為{primary_reason}" if total_count < 3 else None
 
-    common = SimpleNamespace(header=header, few_reason=few_reason, **common_base)
-    message, problems, notes = format_mod.build_packages(common, pkg_objs)
-    if problems and (budget is not None or args.cheaper_than is not None) and all("最近 " in p and "都推過" in p for p in problems):
-        cap_reason = "只有這幾間符合，因為價格條件內能確認官網價的僅此幾家"
-        common = SimpleNamespace(header=header, few_reason=cap_reason, **common_base)
+    merged_entries = sorted(static_entries + live_entries, key=lambda e: e["total"])[:len(format_mod.MARKS)]
+    notes = list(static_notes) if live_entries else []
+    final_live_entries = merged_entries
+    if live_entries:
+        message, problems = _render_merged_packages(
+            header, merged_entries, few_reason=few_reason,
+            history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod, save_history=False,
+        )
+        if problems and (budget is not None or args.cheaper_than is not None) and all("最近 " in p and "都推過" in p for p in problems):
+            cap_reason = "只有這幾間符合，因為價格條件內能確認價格的僅此幾家"
+            message, problems = _render_merged_packages(
+                header, merged_entries, few_reason=cap_reason,
+                history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod, save_history=False,
+            )
+    else:
+        common = SimpleNamespace(header=header, few_reason=few_reason, **common_base)
         message, problems, notes = format_mod.build_packages(common, pkg_objs)
+        if problems and (budget is not None or args.cheaper_than is not None) and all("最近 " in p and "都推過" in p for p in problems):
+            cap_reason = "只有這幾間符合，因為價格條件內能確認官網價的僅此幾家"
+            common = SimpleNamespace(header=header, few_reason=cap_reason, **common_base)
+            message, problems, notes = format_mod.build_packages(common, pkg_objs)
     for note in notes:
         print(note, file=sys.stderr)
     if problems:
@@ -1543,24 +1780,40 @@ def cmd_local(args):
             return None
 
         with_cal = _try_attach_cal(message)
-        if with_cal is None and len(pkg_objs) > 1:
-            trimmed_objs = pkg_objs[:-1]
-            trimmed_common = SimpleNamespace(
-                header=header,
-                few_reason=f"行事曆有提醒，先列 {len(trimmed_objs)} 間方便手機閱讀",
-                **common_base,
-            )
-            trimmed_msg, trimmed_probs, _ = format_mod.build_packages(trimmed_common, trimmed_objs)
-            if not trimmed_probs:
-                with_cal = _try_attach_cal(trimmed_msg)
-                if with_cal is not None:
-                    pkg_objs = trimmed_objs
+        if with_cal is None and total_count > 1:
+            if live_entries:
+                trimmed_entries = merged_entries[:-1]
+                trimmed_msg, trimmed_probs = _render_merged_packages(
+                    header, trimmed_entries,
+                    few_reason=f"行事曆有提醒，先列 {len(trimmed_entries)} 間方便手機閱讀",
+                    history_path=history_path, for_clarify=args.for_clarify, format_mod=format_mod, save_history=False,
+                )
+                if not trimmed_probs:
+                    with_cal = _try_attach_cal(trimmed_msg)
+                    if with_cal is not None:
+                        final_live_entries = trimmed_entries
+                        total_count = len(trimmed_entries)
+            else:
+                trimmed_objs = pkg_objs[:-1]
+                trimmed_common = SimpleNamespace(
+                    header=header,
+                    few_reason=f"行事曆有提醒，先列 {len(trimmed_objs)} 間方便手機閱讀",
+                    **common_base,
+                )
+                trimmed_msg, trimmed_probs, _ = format_mod.build_packages(trimmed_common, trimmed_objs)
+                if not trimmed_probs:
+                    with_cal = _try_attach_cal(trimmed_msg)
+                    if with_cal is not None:
+                        pkg_objs = trimmed_objs
+                        total_count = len(trimmed_objs)
         if with_cal is not None:
             message = with_cal
         else:
             print(f"⚠️ 行事曆：{cal_note}", file=sys.stderr)
+    if live_entries:
+        format_mod.remember(history_path, [e["ident"] for e in final_live_entries], header, time.time())
     if args.json:
-        print(json.dumps({"header": header, "packages_count": len(pkg_objs), "message": message}, ensure_ascii=False, indent=2))
+        print(json.dumps({"header": header, "packages_count": total_count, "message": message}, ensure_ascii=False, indent=2))
         return 0
     print("已通過 phone-check.py 手機排版檢查，可直接原樣送出。", file=sys.stderr)
     print(message)
@@ -1638,6 +1891,7 @@ def main(argv=None):
     loc.add_argument("--history", help=argparse.SUPPRESS)
     loc.add_argument("--preferences", help=argparse.SUPPRESS)
     loc.add_argument("--html-file", help=argparse.SUPPRESS)
+    loc.add_argument("--raw-hotels-output", help=argparse.SUPPRESS)  # deterministic tests for live Taiwan hotels
     loc.add_argument("--timeout", type=float, default=10, help=argparse.SUPPRESS)
 
     # Also register passthrough names in --help

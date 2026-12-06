@@ -229,3 +229,25 @@ test('plan fails fast with Google rate-limit note when jobs-state.json blockedUn
   assert.match(run.stdout, /Google 暫時限流/);
   assert.ok(elapsedMs < 15_000, `expected fast return without browser launch, took ${elapsedMs}ms`);
 });
+
+test('hotels command validates Taiwan city/dates/guests, respects blockedUntil, and isolates Taiwan cache/profiles', { timeout: 30_000 }, () => {
+  const data = fresh('hotels-tw');
+  for (const args of [['hotels'], ['hotels', '礁溪', '2027-01-24', '2027-01-19'], ['hotels', '礁溪', '2027-01-19', '2027-01-20', '0']]) {
+    const bad = deals(data, ...args);
+    assert.equal(bad.status, 1, args.join(' '));
+    assert.match(bad.stderr, /用法：hotels|人數請用 1 到 9/, args.join(' '));
+  }
+  const futureBlocked = new Date(Date.now() + 20 * 60_000).toISOString();
+  writeFileSync(join(data, 'jobs-state.json'), JSON.stringify({
+    prefetched: {}, lastSelfCheck: null, lastWatchCheck: null,
+    blockedUntil: futureBlocked, tripPausedUntil: null, userLookupAt: null,
+  }));
+  const run = deals(data, 'hotels', '礁溪', '2027-01-19', '2027-01-20', '2');
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /礁溪 住宿/);
+  assert.match(run.stdout, /Google 暫時限流/);
+  assert.deepEqual(readdirSync(data).filter(name => /^last-/.test(name)), []);
+  const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
+  assert.match(source, /expectedCountryCode\(stay\.city\) === 'tw' \? 'stays-tw' : 'stays'/);
+  assert.match(source, /if \(expectedCountryCode\(stay\.city\) !== 'tw'\) \{\s*saveProfile\(/);
+});
