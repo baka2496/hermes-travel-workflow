@@ -13,6 +13,11 @@ export const CITY_NAMES: Record<string, string> = {
   Shizuoka: '靜岡', Asahikawa: '旭川', Kushiro: '釧路', Obihiro: '帶廣', Wakkanai: '稚內', Fukushima: '福島',
   Yamagata: '山形', Tottori: '鳥取', Izumo: '出雲', Shirahama: '白濱', Iwakuni: '岩國', Komatsu: '小松',
   Kanazawa: '金澤', Hanamaki: '花卷', Yonago: '米子', Ube: '宇部', Memanbetsu: '女滿別', Matsumoto: '松本',
+  // Taiwan domestic destinations (for hotel-only `hotels` lookups)
+  Taipei: '台北', 'New Taipei': '新北', Beitou: '北投', Wulai: '烏來', Tamsui: '淡水', Jinshan: '金山', Jiufen: '九份',
+  Yilan: '宜蘭', Jiaoxi: '礁溪', Luodong: '羅東', Suao: '蘇澳', Taoyuan: '桃園', Hsinchu: '新竹', Miaoli: '苗栗',
+  Taichung: '台中', Nantou: '南投', 'Sun Moon Lake': '日月潭', Cingjing: '清境', Chiayi: '嘉義', Alishan: '阿里山',
+  Tainan: '台南', Kaohsiung: '高雄', Kenting: '墾丁', Hualien: '花蓮', Taitung: '台東', Penghu: '澎湖',
 };
 
 export function cityLabel(city: string): string {

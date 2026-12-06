@@ -216,7 +216,7 @@ const CACHE_HOURS = 6;
 const CACHE_PRUNE_HOURS = 24;
 
 function cacheCity(kind: string, key: readonly unknown[]): string | null {
-  const stay = (kind === 'stays' ? key[0] : key[1]) as Partial<Stay> | undefined;
+  const stay = (kind === 'stays' || kind === 'stays-tw' ? key[0] : key[1]) as Partial<Stay> | undefined;
   return typeof stay?.city === 'string' && stay.city.trim() ? stay.city.trim() : null;
 }
 
@@ -266,13 +266,15 @@ async function cachedStays(watch: { currency: string; country: string }, stay: S
   const key = skipPhotos
     ? [stay, watch.currency, watch.country, candidatesWanted, limit, readUserPrefs().nonSmoking, 'noPhotos'] as const
     : [stay, watch.currency, watch.country, candidatesWanted, limit, readUserPrefs().nonSmoking] as const;
-  const result = await cached('stays', key, () => verifiedStays(watch, stay, candidatesWanted, limit, skipPhotos), fresh);
+  // Isolate Taiwan domestic hotel caches from overseas `stays` so background overseas profiling/audits never mix them.
+  const cacheKind = expectedCountryCode(stay.city) === 'tw' ? 'stays-tw' : 'stays';
+  const result = await cached(cacheKind, key, () => verifiedStays(watch, stay, candidatesWanted, limit, skipPhotos), fresh);
   if (!result) return null;
   const profileUrlFor = (name: string) => freshProfile(name)?.hotelUrl ?? null;
   const cleaned = sanitizeCachedPicks(stay.city, result.picks, profileUrlFor);
   if (!fresh && cleaned.needsRefresh) {
     // Cache was 100% contaminated by wrong-country fallback hotels (e.g. Taipei for Saga); refetch cleanly.
-    const refreshed = await cached('stays', key, () => verifiedStays(watch, stay, candidatesWanted, limit, skipPhotos), true);
+    const refreshed = await cached(cacheKind, key, () => verifiedStays(watch, stay, candidatesWanted, limit, skipPhotos), true);
     if (!refreshed) return null;
     return { ...refreshed, picks: sanitizeCachedPicks(stay.city, refreshed.picks, profileUrlFor).picks };
   }
@@ -376,7 +378,11 @@ function printPicks(picks: readonly Pick[], stay: Stay, nights: number, flightPr
     // Every hotel gets a link to book or compare: Google's own page when it named no site for it.
     const booking = site ? `\n在 [${siteName(site.site)}](${site.url ?? url}) 訂` : `\n在 [Google](${url}) 看價格`;
     say(`每晚含稅 ${money(nightly, currency)}${booking}${saving > 0 ? `\n🏷 比平常省 ${money(saving, currency)}／晚` : ''}`);
-    if (travelers === 1) say(`${nights}晚 ${money(cost.stay, currency)}・含機票 ${money(cost.total, currency)}`);
+    if (flightPrice <= 0) {
+      // Hotel-only lookup (e.g. domestic Taiwan stays): stay total only, no airfare.
+      say(`${nights}晚${roomsNeeded > 1 ? ` ${roomsNeeded}間` : ''} ${money(cost.stay, currency)}`);
+      if (travelers > 1) say(`每人 ${money(Math.round(cost.stay / travelers), currency)}`);
+    } else if (travelers === 1) say(`${nights}晚 ${money(cost.stay, currency)}・含機票 ${money(cost.total, currency)}`);
     else {
       // Party totals: rooms for everyone plus every person's fare, then each person's share.
       say(`${nights}晚${roomsNeeded > 1 ? ` ${roomsNeeded}間` : ''} ${money(cost.stay, currency)}`);
@@ -536,7 +542,9 @@ async function bookingRoomsFor(pick: Pick, stay: Stay, currency: string): Promis
   const fromGoogle = booking?.url ? bookingUrlFromGoogle(booking.url) : null;
   const bookingUrl = fromGoogle ?? bookingSearchUrl(pick.hotel.name, stay, Math.min(travelers, 2), currency);
   const found = await fetchBookingRooms(bookingUrl, fromGoogle ? undefined : pick.hotel.name).catch(() => null);
-  saveProfile({ name: pick.hotel.name, hotelUrl: found?.hotelUrl ?? null, rooms: found?.rooms ?? [], fetchedAt: new Date().toISOString() });
+  if (expectedCountryCode(stay.city) !== 'tw') {
+    saveProfile({ name: pick.hotel.name, hotelUrl: found?.hotelUrl ?? null, rooms: found?.rooms ?? [], fetchedAt: new Date().toISOString() });
+  }
   return found?.rooms ?? [];
 }
 
@@ -818,6 +826,62 @@ async function planForCard(cityArg: string | undefined, outboundDate: string | u
   // 2026-11-21: a card read "＋托運行李約" above "2人含機票 NT$35,825" as not yet counted and added the
   // bags again (NT$39,425). The total already holds them.
   say(PLAN_TOTAL_NOTE);
+}
+
+/**
+ * Hotel-only lookup for a city and dates (no Google Flights): used by `travel.py local` for
+ * domestic Taiwan overnight stays. Saves no Telegram list, buttons, party size, or overseas profiles.
+ */
+async function hotelsForCard(cityArg: string | undefined, checkIn: string | undefined, checkOut: string | undefined, people: string | undefined) {
+  const { currency, country, stay } = await datedStay('hotels', cityArg, checkIn, checkOut);
+  if (people !== undefined) {
+    const count = Number(people);
+    if (!Number.isInteger(count) || count < 1 || count > MAX_TRAVELERS) throw new Error(`人數請用 1 到 ${MAX_TRAVELERS}`);
+    travelers = count;
+    roomsNeeded = roomsNeededFor(count);
+  }
+  out.keyboard = [];
+  const nights = nightsOf(stay);
+  const heading = `🏨 *${cityLabel(stay.city)} 住宿*\n${dateRange(stay.outboundDate, stay.returnDate)}・${nights} 晚`;
+  const blockedUntil = readJobsState().blockedUntil;
+  const blockedMs = blockedUntil ? Date.parse(blockedUntil) : 0;
+  if (blockedMs > Date.now()) {
+    const remainingMin = Math.max(1, Math.ceil((blockedMs - Date.now()) / 60_000));
+    say(`${heading}\n\n${planLimitedNote(remainingMin)}`);
+    return;
+  }
+  const watch = { currency, country };
+  const result = await cachedStays(watch, stay, PLAN_ROOM_CHECK_CANDIDATES, PLAN_MAX_HOTELS, false, true).catch(error => {
+    if (!isBlocked(error)) throw error;
+    noteBlocked(error);
+    return { limitedMinutes: Math.max(1, Math.round(cooldownMs(error) / 60_000)) };
+  });
+  if (result && 'limitedMinutes' in result) {
+    say(`${heading}\n\n${planLimitedNote(result.limitedMinutes)}`);
+    return;
+  }
+  say(heading);
+  const allLink = buildHotelNameUrl({ city: stay.city, checkIn: stay.outboundDate, checkOut: stay.returnDate, currency, country });
+  if (!result) {
+    say('\n這次沒查到這段日期的住宿價格，\n可以稍後再試。\n（Google Hotels 可能沒套用日期\n或暫時擋住了）');
+    return;
+  }
+  if (!result.picks.length) {
+    say(`\n這次沒找到確認過的私人房。[在 Google Hotels 看全部住宿](${allLink})`);
+    return;
+  }
+  const prefs = readUserPrefs();
+  const fitting = result.picks.filter(pick => fitsPrefs(pick, prefs));
+  const shown = fitting.length ? fitting : result.picks;
+  const listed = await ownBathrooms(shown, stay, currency);
+  if (!listed.length) {
+    say(`\n這次沒找到符合條件的私人房。[在 Google Hotels 看全部住宿](${allLink})`);
+    return;
+  }
+  say('');
+  printPicks(listed, stay, nights, 0, currency, country);
+  say(`\n[看全部住宿](${allLink})`);
+  say(`${travelers} 人・${roomsNeeded} 間房・查詢時間 ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`);
 }
 
 /**
@@ -1399,7 +1463,7 @@ function setTravelers(value: string | undefined) {
 
 const [command = 'report', ...args] = process.argv.slice(2);
 // The commands someone is waiting on that read Google: the background steps aside after each.
-const USER_LOOKUPS = new Set(['trip', 'plan', 'hotels-for', 'rooms', 'watch', 'check']);
+const USER_LOOKUPS = new Set(['trip', 'plan', 'hotels-for', 'rooms', 'watch', 'check', 'hotels']);
 const limitIndex = args.indexOf('--limit');
 const limit = limitIndex >= 0 ? Math.min(40, Math.max(1, Number(args[limitIndex + 1]) || 10)) : 10;
 // The arguments without flags: `prefs --telegram` read the flag as a preference to set (2026-10-19).
@@ -1426,6 +1490,7 @@ try {
   } else if (command === 'rooms') await roomsFor(words[0]);
   else if (command === 'trip') await tripSearch(args[0], args[1], args[2]);
   else if (command === 'plan') await planForCard(words[0], words[1], words[2], words[3]);
+  else if (command === 'hotels') await hotelsForCard(words[0], words[1], words[2], words[3]);
   else if (command === 'watch') await watchTrip(args[0]);
   else if (command === 'watch-hotel') watchHotel(words[0]);
   else if (command === 'watches') listWatches();
@@ -1436,7 +1501,7 @@ try {
   else if (command === 'migrate-db') migrateDb();
   else if (command === 'check') await checkAll();
   else if (command === 'profile') say(`profiled ${await profileHotels(Number(words[0]) || PROFILES_PER_RUN)} hotels`);
-  else throw new Error('指令：report、trip、plan、hotels-for、rooms、watch、watch-hotel、watches、unwatch、travelers、regions、add-region、remove-region、scan-now、jobs');
+  else throw new Error('指令：report、trip、plan、hotels、hotels-for、rooms、watch、watch-hotel、watches、unwatch、travelers、regions、add-region、remove-region、scan-now、jobs');
   if (checkOnly && out.said) {
     const prefs = readUserPrefs();
     const problems = checkOutput(out.segments, out.keyboard, { travelers, nonSmoking: prefs.nonSmoking, checkIn: prefs.hotelCheckIn, checkOut: prefs.hotelCheckOut });

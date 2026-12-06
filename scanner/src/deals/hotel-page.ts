@@ -348,7 +348,12 @@ const NEARBY_AREAS: Record<string, NearbyArea[]> = {
  * What to search for a destination's hotels. A destination named for its airport or prefecture
  * ("Okinawa") brings hotels an hour from town (2026-10-19: Koza, Uruma); search the city instead.
  */
-const SEARCH_AREAS: Record<string, string> = { Okinawa: 'Naha', Tokyo: 'Tokyo 23 wards' };
+const SEARCH_AREAS: Record<string, string> = {
+  Okinawa: 'Naha', Tokyo: 'Tokyo 23 wards',
+  Jiaoxi: 'Jiaoxi Taiwan', Beitou: 'Beitou Taipei', Wulai: 'Wulai Taiwan', Tamsui: 'Tamsui Taiwan',
+  Jinshan: 'Jinshan Taiwan', Jiufen: 'Jiufen Taiwan', Luodong: 'Luodong Taiwan', Suao: 'Suao Taiwan',
+  Kenting: 'Kenting Taiwan', 'Sun Moon Lake': 'Sun Moon Lake Taiwan', Cingjing: 'Cingjing Taiwan', Alishan: 'Alishan Taiwan',
+};
 export const searchArea = (city: string) => SEARCH_AREAS[city] ?? city;
 
 /**
@@ -376,6 +381,13 @@ const PLACE_NAMES: Record<string, string> = {
   Hakata: '博多區', Naka: '中區', Nakamura: '中村區', Higashi: '東區', Atsuta: '熱田區', Kokurakita: '小倉北區',
   Kasukabe: '春日部', Koshigaya: '越谷', Tokorozawa: '所澤', Funabashi: '船橋', Ichikawa: '市川', Matsudo: '松戶',
   Omiya: '大宮區', Urawa: '浦和區', Mihama: '美濱區', Inage: '稻毛區', Kohoku: '港北區', Saiwai: '幸區',
+  // Taiwan townships/districts/cities
+  Jiaoxi: '礁溪', Luodong: '羅東', Suao: '蘇澳', Yilan: '宜蘭', Beitou: '北投區', Wulai: '烏來', Tamsui: '淡水',
+  Jinshan: '金山', Ruifang: '瑞芳', Wanhua: '萬華區', Zhongshan: '中山區', Datong: '大同區', Zhongzheng: '中正區',
+  Xinyi: '信義區', Daan: '大安區', Songshan: '松山區', Shilin: '士林區', Banqiao: '板橋', Taipei: '台北',
+  'New Taipei': '新北', Taoyuan: '桃園', Hsinchu: '新竹', Miaoli: '苗栗', Taichung: '台中', Nantou: '南投',
+  Yuchi: '魚池', Renai: '仁愛', Chiayi: '嘉義', Tainan: '台南', Kaohsiung: '高雄', Hengchun: '恆春',
+  Hualien: '花蓮', Taitung: '台東', Magong: '馬公',
 };
 
 const CITY_NAMES: Record<string, string> = {
@@ -385,6 +397,13 @@ const CITY_NAMES: Record<string, string> = {
 
 /** A hotel's town or ward from Google's address ("2 Chome-1-29 Uechi, Okinawa, 904-0031, Japan" → 沖繩市) and its postal code. */
 export function hotelArea(address: string): { label: string; postcode: number | null } {
+  if (/,?\s*Taiwan(?:\s+\d{3,6})?\s*$/i.test(address)) {
+    const twPost = /Taiwan\s+(\d{3})/i.exec(address);
+    const parts = address.replace(/,?\s*Taiwan(?:\s+\d{3,6})?\s*$/i, '').split(/,\s*/).map(p => p.trim()).filter(Boolean);
+    const districtPart = parts.find(p => /\b(Township|District|City)\b/i.test(p)) ?? parts.at(-1) ?? '';
+    const cleaned = districtPart.replace(/\s+(Township|District|City|County)$/i, '').replace(/['’]/g, '').trim();
+    return { label: PLACE_NAMES[cleaned] ?? cleaned, postcode: twPost ? Number(twPost[1]) : null };
+  }
   const postal = /(\d{3})-\d{4}/.exec(address);
   // The town comes right before the part holding the postal code: "Naha, Okinawa 900-0032" (that part
   // leads with the prefecture) or "Okinawa, 904-0031" (the code alone).
@@ -433,14 +452,17 @@ const DESTINATION_COUNTRIES: Record<string, string> = {
   Hanoi: 'vn', 'Ho Chi Minh City': 'vn', 'Da Nang': 'vn',
   'Kuala Lumpur': 'my', Penang: 'my', Manila: 'ph', Cebu: 'ph', Bali: 'id', Jakarta: 'id',
   // Taiwan (domestic)
-  Taipei: 'tw', Taichung: 'tw', Tainan: 'tw', Kaohsiung: 'tw', Hualien: 'tw', Taitung: 'tw', Yilan: 'tw',
+  Taipei: 'tw', 'New Taipei': 'tw', Beitou: 'tw', Wulai: 'tw', Tamsui: 'tw', Jinshan: 'tw', Jiufen: 'tw',
+  Yilan: 'tw', Jiaoxi: 'tw', Luodong: 'tw', Suao: 'tw', Taoyuan: 'tw', Hsinchu: 'tw', Miaoli: 'tw',
+  Taichung: 'tw', Nantou: 'tw', 'Sun Moon Lake': 'tw', Cingjing: 'tw', Chiayi: 'tw', Alishan: 'tw',
+  Tainan: 'tw', Kaohsiung: 'tw', Kenting: 'tw', Hualien: 'tw', Taitung: 'tw', Penghu: 'tw',
 };
 
 const COUNTRY_CURRENCIES: Record<string, string> = {
   jp: 'JPY', kr: 'KRW', th: 'THB', sg: 'SGD', hk: 'HKD', mo: 'MOP', vn: 'VND', my: 'MYR', ph: 'PHP', id: 'IDR', tw: 'TWD',
 };
 
-const TAIWAN_DESTINATION = /\b(taiwan|taipei|new taipei|taichung|tainan|kaohsiung|hualien|taitung|yilan|kenting|penghu|kinmen|matsu|chiayi|nantou|hsinchu|keelung|miaoli|taoyuan)\b|台灣|臺灣|台北|臺北|新北|台中|臺中|台南|臺南|高雄|花蓮|台東|臺東|宜蘭|墾丁/i;
+const TAIWAN_DESTINATION = /\b(taiwan|taipei|new taipei|beitou|wulai|tamsui|jinshan|jiufen|jiaoxi|luodong|suao|taichung|tainan|kaohsiung|hualien|taitung|yilan|kenting|penghu|kinmen|matsu|chiayi|alishan|nantou|sun moon lake|cingjing|hsinchu|keelung|miaoli|taoyuan)\b|台灣|臺灣|台北|臺北|新北|北投|烏來|淡水|金山|九份|礁溪|羅東|蘇澳|台中|臺中|台南|臺南|高雄|花蓮|台東|臺東|宜蘭|墾丁|澎湖|日月潭|清境|阿里山/i;
 // Exclude CJK place names that overlap with Japanese wards/cities (台東區=Taito, 板橋區=Itabashi, 高雄=Takao).
 const TAIWAN_HOTEL_NAME = /\b(taipei|taiwan|ximen|ximending|wanhua|banqiao|kaohsiung|taichung|tainan|hualien|taitung|yilan|kenting|beitou|tamsui)\b|台北|臺北|台灣|臺灣|西門|萬華|康定館|中和館|花蓮|宜蘭|墾丁|烏來|北投/i;
 const TAIWAN_ADDRESS_COUNTRY = /\b(taiwan|taipei|new taipei)\b|台灣|臺灣|台北市|臺北市|新北市/i;
