@@ -1,2 +1,3 @@
 - 每天 04:00 或閒置 1 小時後開新對話；新對話首則訊息很短看不出脈絡時，先 `search_files` 查 `opportunities.json` 的 `pending_question`（只讀那一筆）或 `session_search`，找不到再用 `clarify` 問。
 - 給按鈕時將問題寫入 `pending_question`，使用者回答後清掉。
+- 使用者說「預算不足」或給金額（如「1000」）時，直接當 2 人整趟預算跑 `travel.py local --budget <金額>` 列方案（過夜不夠工具會自動改列一日遊），不要反問「是總花費還是住宿」「要不要改一日遊」。
