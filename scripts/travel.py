@@ -1290,6 +1290,61 @@ def normalize_kind(kind):
     return k
 
 
+def _cached_candidate_price(place, *, nights, guests, is_weekend, trip_date, cheaper_than, budget):
+    """Best cached total from places.db for price-cap candidate prioritization (returns None if unknown/unsuitable)."""
+    prices = place.get("prices") or []
+    if prices:
+        picked = select_best_price_line(
+            prices, nights=nights, guests=guests, is_weekend=is_weekend,
+            trip_date=trip_date, cheaper_than=cheaper_than, budget=budget, kind=place.get("kind", ""),
+        )
+        if picked:
+            return picked[1] * picked[2]
+    if nights == 0 and place.get("free") in (True, "unlisted"):
+        return 0
+    return None
+
+
+def _select_local_candidates(places_mod, all_places, history, *, prefs, effective_kind, area, name_filter,
+                             nights, guests, is_weekend, trip_date, cheaper_than, budget, limit):
+    """Pick local candidates with Northern Taiwan priority for short trips and affordability priority under price caps."""
+    has_cap = (budget is not None) or (cheaper_than is not None)
+    scan_limit = max(15, limit) if has_cap else max(6, limit)
+    origin = prefs.get("origin") or (prefs.get("transport_mode", {}).get("origin") if isinstance(prefs.get("transport_mode"), dict) else "")
+    interests = prefs.get("interests") if not effective_kind else None
+
+    def _pick_from(pool, req_area, req_name):
+        if has_cap:
+            # Pull a broader pool first so affordable cached inns aren't starved behind expensive hotels
+            raw = pick_mixed_candidates(
+                places_mod, pool, history,
+                kind=effective_kind, area=req_area, name=req_name,
+                interests=interests, limit=max(40, scan_limit),
+            )
+            scored = []
+            for idx, p in enumerate(raw):
+                est = _cached_candidate_price(
+                    p, nights=nights, guests=guests, is_weekend=is_weekend,
+                    trip_date=trip_date, cheaper_than=cheaper_than, budget=budget,
+                )
+                # Tier 0: cached price fits cap (cheapest first); Tier 1: unknown/unfit (original order)
+                scored.append((0 if est is not None else 1, est if est is not None else 10**9, idx, p))
+            scored.sort(key=lambda row: (row[0], row[1], row[2]))
+            return [row[3] for row in scored[:scan_limit]]
+        return pick_mixed_candidates(
+            places_mod, pool, history,
+            kind=effective_kind, area=req_area, name=req_name,
+            interests=interests, limit=scan_limit,
+        )
+
+    if not area and not name_filter and nights <= 1 and _NORTH_ORIGIN_RE.search(str(origin or "")):
+        north_pool = [p for p in all_places if _is_north_taiwan_area(p.get("area", ""))]
+        north_cands = _pick_from(north_pool, None, None)
+        if len(north_cands) >= 3:
+            return north_cands
+    return _pick_from(all_places, area, name_filter)
+
+
 def cmd_local(args):
     root = Path(args.hermes_root or default_hermes_root())
     shared = root / "shared" / "travel-workflow"
@@ -1302,7 +1357,8 @@ def cmd_local(args):
     date_iso = args.date or next_saturday()
     nights = max(0, int(args.nights or 0))
     checkout_iso = (dt.date.fromisoformat(date_iso) + dt.timedelta(days=nights)).isoformat() if nights > 0 else None
-    is_weekend = dt.date.fromisoformat(date_iso).weekday() >= 5
+    trip_date_obj = dt.date.fromisoformat(date_iso)
+    is_weekend = trip_date_obj.weekday() >= 5
     budget = args.budget if args.budget is not None else owner_quoted_budget(prefs)
 
     places_mod = load_module("places", "places.py")
@@ -1318,34 +1374,13 @@ def cmd_local(args):
             all_places = [p for p in all_places if not any(dn and dn in (p.get("name") or "") for dn in disq_names)]
     history = format_mod.read_history(history_path)
     name_filter = getattr(args, "name", None)
-    # 2026-12-04: short weekend trips (<=1 night) from Northern Taiwan without explicit --area should
-    # prefer Northern Taiwan places instead of driving 5 hours to Pingtung/Yunlin.
-    pool = all_places
-    origin = prefs.get("origin") or (prefs.get("transport_mode", {}).get("origin") if isinstance(prefs.get("transport_mode"), dict) else "")
-    if not args.area and not name_filter and nights <= 1 and _NORTH_ORIGIN_RE.search(str(origin or "")):
-        north_pool = [p for p in all_places if _is_north_taiwan_area(p.get("area", ""))]
-        north_cands = pick_mixed_candidates(
-            places_mod, north_pool, history,
-            kind=effective_kind, area=None, name=None,
-            interests=prefs.get("interests") if not effective_kind else None,
-            limit=max(6, args.limit),
-        )
-        if len(north_cands) >= 3:
-            cands = north_cands
-        else:
-            cands = pick_mixed_candidates(
-                places_mod, pool, history,
-                kind=effective_kind, area=args.area, name=name_filter,
-                interests=prefs.get("interests") if not effective_kind else None,
-                limit=max(6, args.limit),
-            )
-    else:
-        cands = pick_mixed_candidates(
-            places_mod, pool, history,
-            kind=effective_kind, area=args.area, name=name_filter,
-            interests=prefs.get("interests") if not effective_kind else None,
-            limit=max(6, args.limit),
-        )
+
+    cands = _select_local_candidates(
+        places_mod, all_places, history,
+        prefs=prefs, effective_kind=effective_kind, area=args.area, name_filter=name_filter,
+        nights=nights, guests=guests, is_weekend=is_weekend, trip_date=trip_date_obj,
+        cheaper_than=args.cheaper_than, budget=budget, limit=args.limit,
+    )
     if not cands:
         parts = [f"地區={args.area or '不限'}", f"類型={effective_kind or '不限'}"]
         if name_filter:
@@ -1355,11 +1390,7 @@ def cmd_local(args):
         return 1
 
     cal_note = check_calendar_conflict(date_iso, checkout_iso or date_iso, root)
-
-    # Fetch live pages in parallel
     fetch_args = SimpleNamespace(hermes_root=root, html_file=args.html_file, timeout=args.timeout)
-    urls = [c["price_page"] for c in cands]
-    fetched = prices_mod.read_all(urls, fetch_args)
 
     # Build format-plan.py package objects from verified live pages
     def make_pkg(place, room, transport, item, no_fee_listed, official, phone, phone_source):
@@ -1370,45 +1401,68 @@ def cmd_local(args):
             photo=None, photo_caption=None, date=None, checkin=None, checkout=None,
         )
 
-    all_pkg_objs = []
-    skip_reasons = set()
-    for cand, (url, page, err) in zip(cands, fetched):
-        if err or page is None:
-            skip_reasons.add("其他候選頁今天讀不到價格")
-            continue
-        _title, price_lines, phones = page
-        # Only use a phone number verified on THIS opened page today
-        phone = (phones[0].split()[-1] if phones else "") or None
-        phone_source = url if phone else None
-        transport = transport_text(prefs, cand.get("area"))
-
-        trip_date_obj = dt.date.fromisoformat(date_iso)
-        picked_price = select_best_price_line(
-            price_lines, nights=nights, guests=guests, is_weekend=is_weekend,
-            trip_date=trip_date_obj, cheaper_than=args.cheaper_than, budget=budget, kind=cand.get("kind", ""),
-        )
-        if picked_price:
-            label, unit, qty = picked_price
-            item_spec = f"{label}={unit}x{qty}@{url}" if qty > 1 else f"{label}={unit}@{url}"
-            all_pkg_objs.append(make_pkg(
-                cand["name"], label, transport, [item_spec], None,
-                cand.get("official") or url, phone, phone_source,
-            ))
-        elif cand.get("free") is True and nights == 0:
-            all_pkg_objs.append(make_pkg(
-                cand["name"], "免費入園", transport, [f"門票=0@{url}"], None,
-                cand.get("official") or url, phone, phone_source,
-            ))
-        elif cand.get("free") == "unlisted" and nights == 0:
-            all_pkg_objs.append(make_pkg(
-                cand["name"], "未列收費景點", transport, [], url,
-                cand.get("official") or url, phone, phone_source,
-            ))
-        else:
-            if args.cheaper_than is not None:
-                skip_reasons.add("其他候選比原方案貴或未符合價格門檻")
+    def _collect_packages(cand_list, cur_nights):
+        urls = [c["price_page"] for c in cand_list]
+        fetched = prices_mod.read_all(urls, fetch_args)
+        pkgs, reasons, readable = [], set(), 0
+        for cand, (url, page, err) in zip(cand_list, fetched):
+            if err or page is None:
+                reasons.add("其他候選頁今天讀不到價格")
+                continue
+            readable += 1
+            _title, price_lines, phones = page
+            phone = (phones[0].split()[-1] if phones else "") or None
+            phone_source = url if phone else None
+            transport = transport_text(prefs, cand.get("area"))
+            picked_price = select_best_price_line(
+                price_lines, nights=cur_nights, guests=guests, is_weekend=is_weekend,
+                trip_date=trip_date_obj, cheaper_than=args.cheaper_than, budget=budget, kind=cand.get("kind", ""),
+            )
+            if picked_price:
+                label, unit, qty = picked_price
+                item_spec = f"{label}={unit}x{qty}@{url}" if qty > 1 else f"{label}={unit}@{url}"
+                pkgs.append(make_pkg(
+                    cand["name"], label, transport, [item_spec], None,
+                    cand.get("official") or url, phone, phone_source,
+                ))
+            elif cand.get("free") is True and cur_nights == 0:
+                pkgs.append(make_pkg(
+                    cand["name"], "免費入園", transport, [f"門票=0@{url}"], None,
+                    cand.get("official") or url, phone, phone_source,
+                ))
+            elif cand.get("free") == "unlisted" and cur_nights == 0:
+                pkgs.append(make_pkg(
+                    cand["name"], "未列收費景點", transport, [], url,
+                    cand.get("official") or url, phone, phone_source,
+                ))
             else:
-                skip_reasons.add("其他候選頁今天沒找到符合條件的價格")
+                if args.cheaper_than is not None:
+                    reasons.add("其他候選比原方案貴或未符合價格門檻")
+                else:
+                    reasons.add("其他候選頁今天沒找到符合條件的價格")
+        return pkgs, reasons, readable
+
+    all_pkg_objs, skip_reasons, readable_count = _collect_packages(cands, nights)
+
+    # 2026-12-06: when an overnight budget/price cap (e.g. --nights 1 --budget 1000) fits 0 hotels
+    # despite reading live overnight pages, automatically fall back to day-trip options (nights=0).
+    daytrip_fallback = False
+    if (not all_pkg_objs and readable_count > 0 and nights > 0
+            and (budget is not None or args.cheaper_than is not None)
+            and not name_filter and not args.html_file):
+        day_cands = _select_local_candidates(
+            places_mod, all_places, history,
+            prefs=prefs, effective_kind=None, area=args.area, name_filter=None,
+            nights=0, guests=guests, is_weekend=is_weekend, trip_date=trip_date_obj,
+            cheaper_than=args.cheaper_than, budget=budget, limit=args.limit,
+        )
+        if day_cands:
+            day_pkgs, day_reasons, _ = _collect_packages(day_cands, 0)
+            if day_pkgs:
+                all_pkg_objs, skip_reasons = day_pkgs, day_reasons
+                nights, checkout_iso, effective_kind = 0, None, None
+                daytrip_fallback = True
+                cal_note = check_calendar_conflict(date_iso, date_iso, root)
 
     if not all_pkg_objs:
         print("地點庫候選頁今天都讀不到符合條件的即時價格；請用 web_search 找新官網並用 travel.py add-place 收錄。", file=sys.stderr)
@@ -1454,8 +1508,10 @@ def cmd_local(args):
 
     # Header & concise user-facing few_reason (no internal jargon, single primary reason)
     date_label = f"{short_date(date_iso)}–{short_date(checkout_iso)}" if checkout_iso else short_date(date_iso)
-    area_label = args.area or name_filter or (effective_kind or "週末出遊")
-    header = f"{date_label} {area_label} {guests}人"
+    area_label = args.area or name_filter or ("一日遊" if daytrip_fallback else (effective_kind or "週末出遊"))
+    fallback_note = "預算內無過夜改一日遊" if budget is not None else "無更便宜過夜改一日遊"
+    header = (f"{date_label} {area_label} {guests}人（{fallback_note}）"
+              if daytrip_fallback else f"{date_label} {area_label} {guests}人")
     default_reason = (f"地點庫中「{name_filter}」僅有這 {len(pkg_objs)} 間"
                       if name_filter else "目前能查到官網價的僅此幾家")
     primary_reason = next(iter(sorted(skip_reasons)), default_reason)
@@ -1463,6 +1519,10 @@ def cmd_local(args):
 
     common = SimpleNamespace(header=header, few_reason=few_reason, **common_base)
     message, problems, notes = format_mod.build_packages(common, pkg_objs)
+    if problems and (budget is not None or args.cheaper_than is not None) and all("最近 " in p and "都推過" in p for p in problems):
+        cap_reason = "只有這幾間符合，因為價格條件內能確認官網價的僅此幾家"
+        common = SimpleNamespace(header=header, few_reason=cap_reason, **common_base)
+        message, problems, notes = format_mod.build_packages(common, pkg_objs)
     for note in notes:
         print(note, file=sys.stderr)
     if problems:
