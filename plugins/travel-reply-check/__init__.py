@@ -54,7 +54,8 @@ money = _load_shared("travel_money")  # the price format trip-cost.py prints
 sessions = _load_shared("hermes_sessions")  # how Hermes stores conversations
 images = _load_shared("reply_image")  # long replies drawn as pictures (2026-12-04)
 # profiles/<profile>/cache/reply-images: beside the place photos Telegram already sends from cache/.
-IMAGE_DIR = Path(__file__).resolve().parents[2] / "cache" / "reply-images"
+PROFILE_DIR = Path(__file__).resolve().parents[2]
+IMAGE_DIR = PROFILE_DIR / "cache" / "reply-images"
 AMOUNT = money.AMOUNT_PATTERN
 TOTAL = re.compile(rf"總計 {AMOUNT}[^\n]*")
 MEDIA = re.compile(r"^\s*MEDIA:", re.M)
@@ -1429,7 +1430,7 @@ def transform_llm_output(response_text="", session_id="", turn_id="", **kwargs):
         # 2026-12-07: Send clean card picture with Telegram inline URL buttons directly beneath the
         # photo (zero separate text wall), falling back to MEDIA:+text links if direct send is unavailable.
         if kwargs.get("platform") == "telegram":
-            if images.send_telegram_photo_card(fixed, IMAGE_DIR, session_id=session_id, home=home):
+            if images.send_telegram_photo_card(fixed, IMAGE_DIR, session_id=session_id, home=home, profile_dir=PROFILE_DIR):
                 return "NO_REPLY"
             fixed = images.convert(fixed, IMAGE_DIR) or fixed
         return fixed if fixed != response_text else None
