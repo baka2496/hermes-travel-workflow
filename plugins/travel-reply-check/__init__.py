@@ -1426,10 +1426,11 @@ def transform_llm_output(response_text="", session_id="", turn_id="", **kwargs):
         # ①②③ packages: an ordinary numbered list keeps its spacing (review).
         if len(SHOWN.findall(fixed)) >= 2:
             fixed = re.sub(r"\n[ \t]*(?:\n[ \t]*)+", "\n", fixed).strip("\n")
-        # 2026-12-04: 「能用圖片回答就用圖片，訊息太難排版了」 — last, on the checked text: a long reply
-        # goes out as pictures, with its first line, links and phone numbers kept as text. Telegram
-        # chats only: the desktop app and the command line show the text well.
+        # 2026-12-07: Send clean card picture with Telegram inline URL buttons directly beneath the
+        # photo (zero separate text wall), falling back to MEDIA:+text links if direct send is unavailable.
         if kwargs.get("platform") == "telegram":
+            if images.send_telegram_photo_card(fixed, IMAGE_DIR, session_id=session_id, home=home):
+                return "NO_REPLY"
             fixed = images.convert(fixed, IMAGE_DIR) or fixed
         return fixed if fixed != response_text else None
     except Exception:

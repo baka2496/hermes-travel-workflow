@@ -17,8 +17,12 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import unicodedata
+import urllib.error
+import urllib.request
+import uuid
 
 WIDTH = 720
 PAD = 40
@@ -398,6 +402,201 @@ def convert(text, out_dir):
     kept, photos = text_part(text)
     media = [f"MEDIA:{p.as_posix()}" for p in pictures]
     return "\n".join(kept + media + photos)
+
+
+_LINK_ICON_RE = re.compile(r"(?:[📍🏨🔗✈️🗺️]\s*)?\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+
+
+def strip_links_for_card(text):
+    """Remove markdown links from the image body when they are shown as Telegram URL buttons below the photo.
+    Keeps phone numbers (📞 ...) and non-link prose intact so nothing important is lost and no fake blue
+    underlines appear inside the PNG."""
+    out = []
+    for idx, raw in enumerate(text.strip("\n").splitlines()):
+        if media_line(raw):
+            continue
+        line = raw
+        if idx == 0:
+            line = line.replace("點連結就能訂", "點下方按鈕就能訂")
+        if MARKDOWN_LINK.search(line):
+            cleaned = _LINK_ICON_RE.sub("", line)
+            cleaned = re.sub(r"[\s•·｜|/／、，,]+", " ", cleaned).strip()
+            cleaned = re.sub(r"^[•·｜|/／\-*]+\s*", "", cleaned).strip()
+            if not cleaned:
+                continue
+            line = cleaned
+        out.append(line)
+    return "\n".join(out)
+
+
+def _button_icon(label, url):
+    low_lbl = (label or "").lower()
+    low_url = (url or "").lower()
+    if "地圖" in label or "導航" in label or "maps.google" in low_url or "/maps/" in low_url:
+        return "📍"
+    if "機票" in label or "航班" in label or "google.com/travel/flights" in low_url:
+        return "✈️"
+    if any(k in low_lbl for k in ("官網", "訂房", "booking", "agoda", "trip", "google", "看住宿", "看價格")):
+        return "🏨"
+    return "🔗"
+
+
+def inline_buttons(text, *, max_buttons=24):
+    """Build Telegram InlineKeyboardButton URL rows grouped by package marker (①②③)."""
+    lines = [l.strip() for l in (text or "").strip("\n").splitlines() if l.strip() and not media_line(l)]
+    seen = set()
+    groups = []  # list of (group_key, [btn, ...])
+    group_map = {}
+    package = ""
+    total = 0
+
+    for line in lines:
+        table_row = is_table_line(line)
+        marker = None if table_row else re.match(r"^(?:[^\w\s]{1,2}\s*)?([①-⑳])", line)
+        if marker:
+            package = marker.group(1)
+        for m in MARKDOWN_LINK.finditer(line):
+            if total >= max_buttons:
+                break
+            label, url = m.group(1).strip(), m.group(2).strip()
+            if not url.startswith(("http://", "https://")) or url in seen:
+                continue
+            seen.add(url)
+            before = re.findall(r"[①-⑳]", line[:m.start()])
+            owner = before[-1] if before else ("" if table_row else package)
+            icon = _button_icon(label, url)
+            short_lbl = label[:16] + "…" if len(label) > 17 else label
+            btn_text = f"{icon} {owner} {short_lbl}" if owner else f"{icon} {short_lbl}"
+            btn = {"text": btn_text, "url": url}
+            gkey = owner or "_other"
+            if gkey not in group_map:
+                group_map[gkey] = []
+                groups.append((gkey, group_map[gkey]))
+            group_map[gkey].append(btn)
+            total += 1
+
+    rows = []
+    for gkey, btns in groups:
+        per_row = 3 if gkey != "_other" else 2
+        for i in range(0, len(btns), per_row):
+            rows.append(btns[i:i + per_row])
+    return rows
+
+
+def _read_telegram_token(home):
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    if token:
+        return token
+    env_path = Path(home) / ".env"
+    if not env_path.is_file():
+        return None
+    try:
+        for raw in env_path.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == "TELEGRAM_BOT_TOKEN":
+                val = v.strip().strip("\"'")
+                return val or None
+    except OSError:
+        return None
+    return None
+
+
+def _lookup_telegram_chat(session_id, home):
+    """Return (chat_id, thread_id) for a Telegram session from Hermes state.db, or (None, None)."""
+    if not session_id:
+        return None, None
+    db_path = Path(home) / "state.db"
+    if not db_path.is_file():
+        return None, None
+    try:
+        con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3)
+        try:
+            row = con.execute(
+                "SELECT chat_id, thread_id FROM sessions WHERE id = ? AND source = 'telegram' LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None, None
+    if not row or not row[0]:
+        return None, None
+    return str(row[0]), (str(row[1]) if row[1] not in (None, "") else None)
+
+
+def _post_telegram_photo(token, chat_id, photo_path, *, thread_id=None, buttons=None, timeout=15):
+    """Send one photo (with optional inline URL buttons) via Telegram Bot API sendPhoto."""
+    boundary = f"----HermesCard{uuid.uuid4().hex}"
+    parts = []
+
+    def add_field(name, value):
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode("utf-8"))
+
+    add_field("chat_id", str(chat_id))
+    if thread_id:
+        add_field("message_thread_id", str(thread_id))
+    if buttons:
+        add_field("reply_markup", json.dumps({"inline_keyboard": buttons}, ensure_ascii=False))
+
+    p = Path(photo_path)
+    img_bytes = p.read_bytes()
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{p.name}\"\r\n"
+        f"Content-Type: image/png\r\n\r\n".encode("utf-8") + img_bytes + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendPhoto",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return bool(data.get("ok"))
+
+
+def send_telegram_photo_card(text, out_dir, *, session_id, home, timeout=15, sender=None):
+    """Render `text` as clean phone-width card PNG(s) and send directly to Telegram with inline URL
+    buttons attached right underneath the photo (zero separate text wall). Returns True on success,
+    False if skipped or failed (caller should fall back to convert())."""
+    try:
+        if not isinstance(text, str) or not should_render(text):
+            return False
+        token = _read_telegram_token(home)
+        chat_id, thread_id = _lookup_telegram_chat(session_id, home)
+        if not token or not chat_id:
+            return False
+        buttons = inline_buttons(text)
+        card_text = strip_links_for_card(text) if buttons else text
+        pictures = render(card_text, out_dir)
+        if not pictures:
+            return False
+        post = sender or _post_telegram_photo
+        # Send any reply-embedded venue MEDIA: photos first so the card + buttons stay at the bottom.
+        for raw in text.strip("\n").splitlines():
+            if media_line(raw):
+                extra = Path(raw.strip()[len("MEDIA:"):].strip())
+                if extra.is_file():
+                    post(token, chat_id, extra, thread_id=thread_id, buttons=None, timeout=timeout)
+        for idx, pic in enumerate(pictures):
+            is_last = idx == len(pictures) - 1
+            ok = post(
+                token, chat_id, pic,
+                thread_id=thread_id,
+                buttons=(buttons if is_last and buttons else None),
+                timeout=timeout,
+            )
+            if not ok:
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def main():

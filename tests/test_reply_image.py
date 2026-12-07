@@ -216,6 +216,88 @@ class PluginTests(unittest.TestCase):
         self.assertIsNone(self.plugin.transform_llm_output(response_text=SHORT, session_id="tg2", turn_id="t1",
                                                            platform="telegram"))
 
+    def test_telegram_direct_photo_card_with_inline_url_buttons_returns_no_reply(self):
+        from unittest import mock
+        with mock.patch.object(self.plugin.images, "send_telegram_photo_card", return_value=True) as mocked:
+            reply = self.plugin.transform_llm_output(response_text=PACKAGES, session_id="tg3", turn_id="t1", platform="telegram")
+        self.assertEqual(reply, "NO_REPLY")
+        mocked.assert_called_once()
+
+
+class InlineButtonsCardTests(unittest.TestCase):
+    SAMPLE_LOCAL = (
+        "12/12 週末出遊 2人｜3 個方案，點連結就能訂\n"
+        "① 小森林民宿｜雙人房\n"
+        "總計 NT$2,100\n"
+        "交通：從新北開車前往礁溪\n"
+        "📍 [地圖](https://maps.google.com/?q=forest) 🏨 [官網](https://forest.example/rooms) 📞 03-988-0001\n"
+        "② 礁溪平價湯旅｜雙人房\n"
+        "總計 NT$2,650\n"
+        "交通：從新北開車前往礁溪\n"
+        "📍 [地圖](https://maps.google.com/?q=cheap1) 🏨 [Booking](https://www.booking.com/hotel/tw/cheap1.html)\n"
+        "③ 八里老街｜未列收費景點\n"
+        "總計 NT$0\n"
+        "交通：從新北開車前往八里\n"
+        "📍 [地圖](https://maps.google.com/?q=bali) 🏨 [官網](https://bali.example/info)\n"
+    )
+
+    def test_strip_links_for_card_removes_fake_links_and_keeps_phones(self):
+        cleaned = images.strip_links_for_card(self.SAMPLE_LOCAL)
+        self.assertIn("點下方按鈕就能訂", cleaned)
+        self.assertIn("📞 03-988-0001", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertNotIn("[地圖]", cleaned)
+        self.assertNotIn("[Booking]", cleaned)
+
+    def test_inline_buttons_groups_by_package_with_icons_and_deduplicates(self):
+        rows = images.inline_buttons(self.SAMPLE_LOCAL)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0], [
+            {"text": "📍 ① 地圖", "url": "https://maps.google.com/?q=forest"},
+            {"text": "🏨 ① 官網", "url": "https://forest.example/rooms"},
+        ])
+        self.assertEqual(rows[1], [
+            {"text": "📍 ② 地圖", "url": "https://maps.google.com/?q=cheap1"},
+            {"text": "🏨 ② Booking", "url": "https://www.booking.com/hotel/tw/cheap1.html"},
+        ])
+        self.assertEqual(rows[2], [
+            {"text": "📍 ③ 地圖", "url": "https://maps.google.com/?q=bali"},
+            {"text": "🏨 ③ 官網", "url": "https://bali.example/info"},
+        ])
+
+    @unittest.skipUnless(CAN_DRAW, "Pillow or a Chinese font is missing here")
+    def test_send_telegram_photo_card_reads_env_and_state_db_and_attaches_buttons(self):
+        import sqlite3
+        home = Path(scratch.new_dir("reply-card-home-"))
+        out_dir = home / "cache" / "reply-images"
+        (home / ".env").write_text("TELEGRAM_BOT_TOKEN=123456:TESTTOKEN\n", encoding="utf-8")
+        db = sqlite3.connect(str(home / "state.db"))
+        db.execute("CREATE TABLE sessions (id TEXT, source TEXT, chat_id TEXT, thread_id TEXT)")
+        db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", ("sess_1", "telegram", "998877", "42"))
+        db.commit()
+        db.close()
+
+        sent = []
+
+        def fake_post(token, chat_id, photo_path, *, thread_id=None, buttons=None, timeout=15):
+            sent.append((token, chat_id, thread_id, Path(photo_path).is_file(), buttons))
+            return True
+
+        ok = images.send_telegram_photo_card(
+            self.SAMPLE_LOCAL, out_dir, session_id="sess_1", home=home, sender=fake_post,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(sent), 1)
+        token, chat_id, thread_id, exists, buttons = sent[0]
+        self.assertEqual((token, chat_id, thread_id, exists), ("123456:TESTTOKEN", "998877", "42", True))
+        self.assertEqual(len(buttons), 3)
+        self.assertEqual(buttons[0][0]["text"], "📍 ① 地圖")
+
+        # Missing session or missing token cleanly returns False for fallback
+        self.assertFalse(images.send_telegram_photo_card(
+            self.SAMPLE_LOCAL, out_dir, session_id="missing_sess", home=home, sender=fake_post,
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()
