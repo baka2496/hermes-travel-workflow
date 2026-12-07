@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 import unicodedata
 import urllib.error
 import urllib.request
@@ -404,13 +405,13 @@ def convert(text, out_dir):
     return "\n".join(kept + media + photos)
 
 
-_LINK_ICON_RE = re.compile(r"(?:[📍🏨🔗✈️🗺️]\s*)?\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+_LINK_ICON_RE = re.compile(r"(?:(?:📍|🏨|🔗|✈️?|🗺️?)\s*)?\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
 
 
-def strip_links_for_card(text):
-    """Remove markdown links from the image body when they are shown as Telegram URL buttons below the photo.
-    Keeps phone numbers (📞 ...) and non-link prose intact so nothing important is lost and no fake blue
-    underlines appear inside the PNG."""
+def strip_links_for_card(text, *, button_urls=None):
+    """Remove markdown links that became Telegram URL buttons below the photo.
+    Only strips the link token itself and adjacent separators—never alters commas or pipes inside
+    prices or prose (e.g. NT$2,650 stays intact). Keeps phone numbers (📞 ...) intact."""
     out = []
     for idx, raw in enumerate(text.strip("\n").splitlines()):
         if media_line(raw):
@@ -419,9 +420,17 @@ def strip_links_for_card(text):
         if idx == 0:
             line = line.replace("點連結就能訂", "點下方按鈕就能訂")
         if MARKDOWN_LINK.search(line):
-            cleaned = _LINK_ICON_RE.sub("", line)
-            cleaned = re.sub(r"[\s•·｜|/／、，,]+", " ", cleaned).strip()
-            cleaned = re.sub(r"^[•·｜|/／\-*]+\s*", "", cleaned).strip()
+            def _drop(match):
+                url = match.group(2).strip()
+                if button_urls is not None and url not in button_urls:
+                    return match.group(0)
+                return ""
+
+            cleaned = _LINK_ICON_RE.sub(_drop, line)
+            cleaned = re.sub(r"\s*[｜|/／]\s*(?=[｜|/／]|$)", "", cleaned)
+            cleaned = re.sub(r"^[•·｜|/／\-*\s]+", "", cleaned)
+            cleaned = re.sub(r"[｜|/／、，,\s]+$", "", cleaned)
+            cleaned = re.sub(r" {2,}", " ", cleaned).strip()
             if not cleaned:
                 continue
             line = cleaned
@@ -563,8 +572,9 @@ def _post_telegram_photo(token, chat_id, photo_path, *, thread_id=None, buttons=
 
 def send_telegram_photo_card(text, out_dir, *, session_id, home, timeout=15, sender=None):
     """Render `text` as clean phone-width card PNG(s) and send directly to Telegram with inline URL
-    buttons attached right underneath the photo (zero separate text wall). Returns True on success,
-    False if skipped or failed (caller should fall back to convert())."""
+    buttons attached right underneath the photo (zero separate text wall). Returns True once at least
+    one photo has been delivered (avoiding duplicate fallback sends), or False if nothing was sent."""
+    sent_any = False
     try:
         if not isinstance(text, str) or not should_render(text):
             return False
@@ -573,30 +583,39 @@ def send_telegram_photo_card(text, out_dir, *, session_id, home, timeout=15, sen
         if not token or not chat_id:
             return False
         buttons = inline_buttons(text)
-        card_text = strip_links_for_card(text) if buttons else text
+        btn_urls = {btn["url"] for row in buttons for btn in row}
+        card_text = strip_links_for_card(text, button_urls=btn_urls) if buttons else text
         pictures = render(card_text, out_dir)
         if not pictures:
             return False
         post = sender or _post_telegram_photo
+        deadline = time.monotonic() + max(3.0, float(timeout))
+
+        def _remaining():
+            return max(3.0, deadline - time.monotonic())
+
         # Send any reply-embedded venue MEDIA: photos first so the card + buttons stay at the bottom.
         for raw in text.strip("\n").splitlines():
             if media_line(raw):
                 extra = Path(raw.strip()[len("MEDIA:"):].strip())
                 if extra.is_file():
-                    post(token, chat_id, extra, thread_id=thread_id, buttons=None, timeout=timeout)
+                    if post(token, chat_id, extra, thread_id=thread_id, buttons=None, timeout=_remaining()):
+                        sent_any = True
         for idx, pic in enumerate(pictures):
             is_last = idx == len(pictures) - 1
             ok = post(
                 token, chat_id, pic,
                 thread_id=thread_id,
                 buttons=(buttons if is_last and buttons else None),
-                timeout=timeout,
+                timeout=_remaining(),
             )
-            if not ok:
-                return False
-        return True
+            if ok:
+                sent_any = True
+            else:
+                return sent_any
+        return sent_any
     except Exception:
-        return False
+        return sent_any
 
 
 def main():

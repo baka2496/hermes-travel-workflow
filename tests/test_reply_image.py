@@ -249,6 +249,13 @@ class InlineButtonsCardTests(unittest.TestCase):
         self.assertNotIn("[地圖]", cleaned)
         self.assertNotIn("[Booking]", cleaned)
 
+        # Price commas and pipes on the same line as a link must stay intact, and multi-codepoint ✈️ is removed cleanly
+        same_line = "② 湯旅｜NT$2,650｜[Booking](https://booking.example/a)\n✈️ [機票訂票](https://flights.example/b)"
+        cleaned2 = images.strip_links_for_card(same_line)
+        self.assertIn("② 湯旅｜NT$2,650", cleaned2)
+        self.assertNotIn("✈", cleaned2)
+        self.assertNotIn("NT$2 650", cleaned2)
+
     def test_inline_buttons_groups_by_package_with_icons_and_deduplicates(self):
         rows = images.inline_buttons(self.SAMPLE_LOCAL)
         self.assertEqual(len(rows), 3)
@@ -267,7 +274,10 @@ class InlineButtonsCardTests(unittest.TestCase):
 
     @unittest.skipUnless(CAN_DRAW, "Pillow or a Chinese font is missing here")
     def test_send_telegram_photo_card_reads_env_and_state_db_and_attaches_buttons(self):
+        import os
         import sqlite3
+        from unittest import mock
+
         home = Path(scratch.new_dir("reply-card-home-"))
         out_dir = home / "cache" / "reply-images"
         (home / ".env").write_text("TELEGRAM_BOT_TOKEN=123456:TESTTOKEN\n", encoding="utf-8")
@@ -297,6 +307,25 @@ class InlineButtonsCardTests(unittest.TestCase):
         self.assertFalse(images.send_telegram_photo_card(
             self.SAMPLE_LOCAL, out_dir, session_id="missing_sess", home=home, sender=fake_post,
         ))
+        no_tok_home = Path(scratch.new_dir("reply-card-notok-"))
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+            self.assertFalse(images.send_telegram_photo_card(
+                self.SAMPLE_LOCAL, out_dir, session_id="sess_1", home=no_tok_home, sender=fake_post,
+            ))
+
+        # Partial failure on page 2 returns True so the plugin does not duplicate-send page 1 via fallback
+        long_reply = "標題\n" + "\n".join(f"- 第 {i} 項說明文字內容較長以確保跨頁顯示" for i in range(45)) + "\n[官網](https://example.com/x)"
+        calls = {"n": 0}
+
+        def fail_second(*_a, **_kw):
+            calls["n"] += 1
+            return calls["n"] == 1
+
+        self.assertTrue(images.send_telegram_photo_card(
+            long_reply, out_dir, session_id="sess_1", home=home, sender=fail_second,
+        ))
+        self.assertEqual(calls["n"], 2)
 
 
 if __name__ == "__main__":
