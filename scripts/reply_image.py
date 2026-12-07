@@ -492,15 +492,12 @@ def inline_buttons(text, *, max_buttons=24):
     return rows
 
 
-def _read_telegram_token(home):
-    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
-    if token:
-        return token
-    env_path = Path(home) / ".env"
-    if not env_path.is_file():
+def _read_env_token(env_path):
+    p = Path(env_path)
+    if not p.is_file():
         return None
     try:
-        for raw in env_path.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+        for raw in p.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -513,27 +510,63 @@ def _read_telegram_token(home):
     return None
 
 
-def _lookup_telegram_chat(session_id, home):
-    """Return (chat_id, thread_id) for a Telegram session from Hermes state.db, or (None, None)."""
+def _read_telegram_token(home, *, profile_dir=None):
+    """Read TELEGRAM_BOT_TOKEN preferring the owning profile's .env (multi-profile gateway sets
+    HERMES_HOME to the root, while each bot's token lives in profiles/<profile>/.env)."""
+    for base in (profile_dir, home):
+        if base:
+            tok = _read_env_token(Path(base) / ".env")
+            if tok:
+                return tok
+    return (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip() or None
+
+
+def _candidate_profile_dirs(home, profile_dir=None):
+    """Ordered unique directories that may hold state.db: profile_dir first, then home, then profiles/*."""
+    dirs, seen = [], set()
+
+    def _add(p):
+        if not p:
+            return
+        path = Path(p)
+        key = str(path.resolve()) if path.exists() else str(path)
+        if key not in seen:
+            seen.add(key)
+            dirs.append(path)
+
+    _add(profile_dir)
+    _add(home)
+    if home:
+        profiles = Path(home) / "profiles"
+        if profiles.is_dir():
+            for child in sorted(profiles.iterdir()):
+                if child.is_dir():
+                    _add(child)
+    return dirs
+
+
+def _lookup_telegram_chat(session_id, home, *, profile_dir=None):
+    """Return (chat_id, thread_id, owner_dir) for a Telegram session across profile/root state.db."""
     if not session_id:
-        return None, None
-    db_path = Path(home) / "state.db"
-    if not db_path.is_file():
-        return None, None
-    try:
-        con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3)
+        return None, None, None
+    for base in _candidate_profile_dirs(home, profile_dir):
+        db_path = base / "state.db"
+        if not db_path.is_file():
+            continue
         try:
-            row = con.execute(
-                "SELECT chat_id, thread_id FROM sessions WHERE id = ? AND source = 'telegram' LIMIT 1",
-                (session_id,),
-            ).fetchone()
-        finally:
-            con.close()
-    except sqlite3.Error:
-        return None, None
-    if not row or not row[0]:
-        return None, None
-    return str(row[0]), (str(row[1]) if row[1] not in (None, "") else None)
+            con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=3)
+            try:
+                row = con.execute(
+                    "SELECT chat_id, thread_id FROM sessions WHERE id = ? AND source = 'telegram' LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        if row and row[0]:
+            return str(row[0]), (str(row[1]) if row[1] not in (None, "") else None), base
+    return None, None, None
 
 
 def _post_telegram_photo(token, chat_id, photo_path, *, thread_id=None, buttons=None, timeout=15):
@@ -570,16 +603,16 @@ def _post_telegram_photo(token, chat_id, photo_path, *, thread_id=None, buttons=
         return bool(data.get("ok"))
 
 
-def send_telegram_photo_card(text, out_dir, *, session_id, home, timeout=15, sender=None):
+def send_telegram_photo_card(text, out_dir, *, session_id, home, profile_dir=None, timeout=15, sender=None):
     """Render `text` as clean phone-width card PNG(s) and send directly to Telegram with inline URL
     buttons attached right underneath the photo (zero separate text wall). Returns True once at least
-    one photo has been delivered (avoiding duplicate fallback sends), or False if nothing was sent."""
-    sent_any = False
+    one card photo has been delivered (avoiding duplicate fallback sends), or False if none was sent."""
+    sent_card = False
     try:
         if not isinstance(text, str) or not should_render(text):
             return False
-        token = _read_telegram_token(home)
-        chat_id, thread_id = _lookup_telegram_chat(session_id, home)
+        chat_id, thread_id, owner_dir = _lookup_telegram_chat(session_id, home, profile_dir=profile_dir)
+        token = _read_telegram_token(home, profile_dir=owner_dir or profile_dir)
         if not token or not chat_id:
             return False
         buttons = inline_buttons(text)
@@ -591,31 +624,31 @@ def send_telegram_photo_card(text, out_dir, *, session_id, home, timeout=15, sen
         post = sender or _post_telegram_photo
         deadline = time.monotonic() + max(3.0, float(timeout))
 
-        def _remaining():
-            return max(3.0, deadline - time.monotonic())
-
         # Send any reply-embedded venue MEDIA: photos first so the card + buttons stay at the bottom.
         for raw in text.strip("\n").splitlines():
             if media_line(raw):
                 extra = Path(raw.strip()[len("MEDIA:"):].strip())
-                if extra.is_file():
-                    if post(token, chat_id, extra, thread_id=thread_id, buttons=None, timeout=_remaining()):
-                        sent_any = True
+                rem = deadline - time.monotonic()
+                if extra.is_file() and rem > 0:
+                    post(token, chat_id, extra, thread_id=thread_id, buttons=None, timeout=rem)
         for idx, pic in enumerate(pictures):
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return sent_card
             is_last = idx == len(pictures) - 1
             ok = post(
                 token, chat_id, pic,
                 thread_id=thread_id,
                 buttons=(buttons if is_last and buttons else None),
-                timeout=_remaining(),
+                timeout=rem,
             )
             if ok:
-                sent_any = True
+                sent_card = True
             else:
-                return sent_any
-        return sent_any
+                return sent_card
+        return sent_card
     except Exception:
-        return sent_any
+        return sent_card
 
 
 def main():

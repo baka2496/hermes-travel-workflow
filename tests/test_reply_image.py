@@ -327,6 +327,35 @@ class InlineButtonsCardTests(unittest.TestCase):
         ))
         self.assertEqual(calls["n"], 2)
 
+        # Multi-profile gateway regression (2026-12-08): HERMES_HOME is the root (with its own empty
+        # state.db and different .env), while the Telegram session and bot token live under profiles/<name>/.
+        root = Path(scratch.new_dir("reply-card-root-"))
+        (root / ".env").write_text("TELEGRAM_BOT_TOKEN=WRONG_ROOT_TOKEN\n", encoding="utf-8")
+        rdb = sqlite3.connect(str(root / "state.db"))
+        rdb.execute("CREATE TABLE sessions (id TEXT, source TEXT, chat_id TEXT, thread_id TEXT)")
+        rdb.commit()
+        rdb.close()
+        prof = root / "profiles" / "travel-commander"
+        prof.mkdir(parents=True)
+        (prof / ".env").write_text("TELEGRAM_BOT_TOKEN=REAL_PROFILE_TOKEN\n", encoding="utf-8")
+        pdb = sqlite3.connect(str(prof / "state.db"))
+        pdb.execute("CREATE TABLE sessions (id TEXT, source TEXT, chat_id TEXT, thread_id TEXT)")
+        pdb.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", ("sess_mp", "telegram", "5827165596", None))
+        pdb.commit()
+        pdb.close()
+
+        mp_sent = []
+        ok_mp = images.send_telegram_photo_card(
+            self.SAMPLE_LOCAL, prof / "cache" / "reply-images",
+            session_id="sess_mp", home=root, profile_dir=prof,
+            sender=lambda tok, cid, pic, **kw: (mp_sent.append((tok, cid, kw.get("buttons"))), True)[1],
+        )
+        self.assertTrue(ok_mp)
+        self.assertEqual(len(mp_sent), 1)
+        self.assertEqual(mp_sent[0][0], "REAL_PROFILE_TOKEN")
+        self.assertEqual(mp_sent[0][1], "5827165596")
+        self.assertEqual(len(mp_sent[0][2]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
