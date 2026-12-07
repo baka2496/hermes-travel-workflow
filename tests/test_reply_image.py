@@ -347,7 +347,7 @@ class InlineButtonsCardTests(unittest.TestCase):
         mp_sent = []
         ok_mp = images.send_telegram_photo_card(
             self.SAMPLE_LOCAL, prof / "cache" / "reply-images",
-            session_id="sess_mp", home=root, profile_dir=prof,
+            session_id="sess_mp", home=root, profile_dir=None,  # also verifies profiles/* auto-discovery
             sender=lambda tok, cid, pic, **kw: (mp_sent.append((tok, cid, kw.get("buttons"))), True)[1],
         )
         self.assertTrue(ok_mp)
@@ -355,6 +355,35 @@ class InlineButtonsCardTests(unittest.TestCase):
         self.assertEqual(mp_sent[0][0], "REAL_PROFILE_TOKEN")
         self.assertEqual(mp_sent[0][1], "5827165596")
         self.assertEqual(len(mp_sent[0][2]), 3)
+
+        # Profile without .env token must NOT fall back to root's different bot token
+        prof_notok = root / "profiles" / "other-bot"
+        prof_notok.mkdir(parents=True)
+        pdb2 = sqlite3.connect(str(prof_notok / "state.db"))
+        pdb2.execute("CREATE TABLE sessions (id TEXT, source TEXT, chat_id TEXT, thread_id TEXT)")
+        pdb2.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", ("sess_notok", "telegram", "5827165596", None))
+        pdb2.commit()
+        pdb2.close()
+        self.assertFalse(images.send_telegram_photo_card(
+            self.SAMPLE_LOCAL, prof_notok / "cache" / "reply-images",
+            session_id="sess_notok", home=root, profile_dir=prof_notok, sender=fake_post,
+        ))
+
+        # Single-profile mode with token only in env var still works
+        env_home = Path(scratch.new_dir("reply-card-envonly-"))
+        edb = sqlite3.connect(str(env_home / "state.db"))
+        edb.execute("CREATE TABLE sessions (id TEXT, source TEXT, chat_id TEXT, thread_id TEXT)")
+        edb.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", ("sess_env", "telegram", "112233", None))
+        edb.commit()
+        edb.close()
+        env_sent = []
+        with mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "ENV_ONLY_TOKEN"}, clear=False):
+            self.assertTrue(images.send_telegram_photo_card(
+                self.SAMPLE_LOCAL, env_home / "cache" / "reply-images",
+                session_id="sess_env", home=env_home,
+                sender=lambda tok, cid, pic, **kw: (env_sent.append((tok, cid)), True)[1],
+            ))
+        self.assertEqual(env_sent, [("ENV_ONLY_TOKEN", "112233")])
 
 
 if __name__ == "__main__":

@@ -510,12 +510,17 @@ def _read_env_token(env_path):
     return None
 
 
-def _read_telegram_token(home, *, profile_dir=None):
-    """Read TELEGRAM_BOT_TOKEN preferring the owning profile's .env (multi-profile gateway sets
-    HERMES_HOME to the root, while each bot's token lives in profiles/<profile>/.env)."""
-    for base in (profile_dir, home):
+def _read_telegram_token(home, *, owner_dir=None):
+    """Read TELEGRAM_BOT_TOKEN strictly from the owning profile's .env when the session lives in a
+    sub-profile (never falling back to a different bot's root .env). In single-profile mode where
+    owner_dir == home, checks .env and then TELEGRAM_BOT_TOKEN env var."""
+    home_p = Path(home).resolve() if home and Path(home).exists() else (Path(home) if home else None)
+    owner_p = Path(owner_dir).resolve() if owner_dir and Path(owner_dir).exists() else (Path(owner_dir) if owner_dir else None)
+    if owner_p is not None and home_p is not None and owner_p != home_p:
+        return _read_env_token(owner_p / ".env")
+    for base in (owner_p, home_p):
         if base:
-            tok = _read_env_token(Path(base) / ".env")
+            tok = _read_env_token(base / ".env")
             if tok:
                 return tok
     return (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip() or None
@@ -612,7 +617,7 @@ def send_telegram_photo_card(text, out_dir, *, session_id, home, profile_dir=Non
         if not isinstance(text, str) or not should_render(text):
             return False
         chat_id, thread_id, owner_dir = _lookup_telegram_chat(session_id, home, profile_dir=profile_dir)
-        token = _read_telegram_token(home, profile_dir=owner_dir or profile_dir)
+        token = _read_telegram_token(home, owner_dir=owner_dir)
         if not token or not chat_id:
             return False
         buttons = inline_buttons(text)
@@ -624,13 +629,8 @@ def send_telegram_photo_card(text, out_dir, *, session_id, home, profile_dir=Non
         post = sender or _post_telegram_photo
         deadline = time.monotonic() + max(3.0, float(timeout))
 
-        # Send any reply-embedded venue MEDIA: photos first so the card + buttons stay at the bottom.
-        for raw in text.strip("\n").splitlines():
-            if media_line(raw):
-                extra = Path(raw.strip()[len("MEDIA:"):].strip())
-                rem = deadline - time.monotonic()
-                if extra.is_file() and rem > 0:
-                    post(token, chat_id, extra, thread_id=thread_id, buttons=None, timeout=rem)
+        # Send card photo(s) + URL buttons FIRST so they get the full timeout budget and a failure on
+        # page 1 leaves nothing sent (clean fallback with zero duplicate photos).
         for idx, pic in enumerate(pictures):
             rem = deadline - time.monotonic()
             if rem <= 0:
@@ -646,6 +646,13 @@ def send_telegram_photo_card(text, out_dir, *, session_id, home, profile_dir=Non
                 sent_card = True
             else:
                 return sent_card
+        # Send any reply-embedded venue MEDIA: photos after the card succeeds, if enough time remains.
+        for raw in text.strip("\n").splitlines():
+            if media_line(raw):
+                extra = Path(raw.strip()[len("MEDIA:"):].strip())
+                rem = deadline - time.monotonic()
+                if extra.is_file() and rem >= 3.0:
+                    post(token, chat_id, extra, thread_id=thread_id, buttons=None, timeout=rem)
         return sent_card
     except Exception:
         return sent_card
