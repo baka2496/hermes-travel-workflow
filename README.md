@@ -1,6 +1,27 @@
-# Hermes 旅遊工作流
+# Hermes 旅遊工作流（Hermes Travel Workflow）
 
-用 Hermes 把掃描、全年行程和旅行提案串在一起。這個專案包含 Trip Bot 掃描器、三個 Hermes 角色、交接看板、排程和空白資料範本。
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-24+-339933?logo=nodedotjs&logoColor=white)
+![Hermes Agent](https://img.shields.io/badge/Hermes_Agent-0.23.0-6366F1)
+![Telegram Bot](https://img.shields.io/badge/Telegram-手機卡片推播-26A5E4?logo=telegram&logoColor=white)
+
+> **讓三個各司其職的 AI 助理幫你盯機票、對行事曆、組機酒方案，最後送到 Telegram 讓你點選決定——不用再手動翻十幾個訂房與比價網站。**
+
+![Hermes 旅遊工作流系統運作總覽](docs/overview.png)
+
+## 這個專案在解決什麼問題？
+
+平常想出遊，常常要自己反覆刷機票、比飯店價差、對照課表與行事曆有沒有撞期，訂完還要記免費取消期限。這個專案把整個流程交給 **Hermes Agent** 自動運轉：
+
+| 核心能力 | 實際怎麼運作 |
+| --- | --- |
+| **背景自動掃票查房** | `Trip Agent` 每 15 分鐘背景更新機票與住宿價差並寫入 SQLite，只有價格訊號有變動時才啟動評估。 |
+| **全年行事曆空檔核對** | `Schedule Manager` 維護滾動 12 個月行程，自動避開課業與既有安排；也可選開週四主動推播本週末一日遊。 |
+| **確定性查價與手機卡片** | 統一由 `travel.py` 查價與排版（國內一次給 3 個可直接訂方案、海外組機酒含航空時間與房型），不讓 AI 亂編價格或連結。 |
+| **行前提醒閉環** | 訂位與付款一律由本人確認；確定成行後自動排程**免費取消前 24 小時**、**出發前一晚清單**與**出發前 1 小時導航提醒**。 |
+| **真實考題集自動驗收** | 把主人真實傳過的訊息做成考題集，每次改規則都能自動重考評分，確保排版與正確率不退步。 |
+
+## 系統架構與角色分工
 
 ```mermaid
 flowchart TB
