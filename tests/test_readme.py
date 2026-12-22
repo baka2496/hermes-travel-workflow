@@ -32,5 +32,30 @@ class ReadmeTests(unittest.TestCase):
         self.assertEqual({c.lower() for c in clones}, {expected})
 
 
+class BackgroundScanClaimTests(unittest.TestCase):
+    """2026-12-23: both READMEs said flights and hotels were rescanned every 15 minutes.
+
+    The job only wakes every 15 minutes; each region is due again after `intervalHours`, and hotel
+    lists are looked up on request.
+    """
+
+    READMES = {"README.md": "about every {} hours", "README.zh-TW.md": "約每 {} 小時"}
+    # "15-min fares & hotels", "每 15 分鐘…住宿": a quarter-hour hotel scan, in either language.
+    HOTELS_EVERY_15 = re.compile(r"15[- ]?(?:min|分).{0,30}(?:hotel|lodging|住宿|查房|飯店)|(?:hotel|lodging|住宿|飯店).{0,30}every 15", re.I)
+
+    def test_scan_interval_matches_the_scanner(self):
+        store = (REPO / "scanner/src/store.ts").read_text(encoding="utf-8")
+        hours = re.search(r"intervalHours: (\d+)", store)
+        self.assertIsNotNone(hours, "store.ts no longer sets a default intervalHours")
+        for name, phrase in self.READMES.items():
+            text = (REPO / name).read_text(encoding="utf-8")
+            self.assertGreaterEqual(text.count(phrase.format(hours.group(1))), 2, name)
+
+    def test_no_quarter_hour_hotel_scan(self):
+        for name in self.READMES:
+            for line in (REPO / name).read_text(encoding="utf-8").splitlines():
+                self.assertIsNone(self.HOTELS_EVERY_15.search(line), f"{name}: {line[:120]}")
+
+
 if __name__ == "__main__":
     unittest.main()

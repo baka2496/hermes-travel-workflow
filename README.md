@@ -7,7 +7,7 @@
 ![Hermes Agent](https://img.shields.io/badge/Hermes_Agent-0.23.0-6366F1)
 ![Telegram Bot](https://img.shields.io/badge/Telegram-Mobile_Trip_Cards-26A5E4?logo=telegram&logoColor=white)
 
-> **Connect three specialized Hermes Agent roles to continuously scan flight and hotel spreads, cross-check your rolling 12-month calendar, build deterministic Telegram trip cards, and automate pre-trip reminders — while keeping every booking decision in human hands.**
+> **Connect three specialized Hermes Agent roles to scan flight deals in the background, look up hotels on request, cross-check your rolling 12-month calendar, build deterministic Telegram trip cards, and automate pre-trip reminders — while keeping every booking decision in human hands.**
 
 ![Hermes Travel Workflow System Architecture](docs/overview.png)
 
@@ -17,7 +17,7 @@ Planning trips manually means refreshing fare trackers, comparing hotel rates, v
 
 | Capability | How It Works |
 | --- | --- |
-| **15-Min Background Fare & Hotel Scanning** | `Trip Agent` refreshes flight and lodging price spreads into local SQLite every 15 minutes and each new flight deal is sent once. |
+| **Background Fare Scanning** | `Trip Agent` checks every 15 minutes which regions are due, refreshes each region's fares about every 6 hours into local SQLite, and sends each new flight deal once. Hotels are looked up when you ask; only a hotel you chose to watch is re-checked in the background. |
 | **Rolling 12-Month Calendar Check** | `Schedule Manager` tracks full available trip windows (separating assignment deadlines from blocked travel time) and optionally pushes a ready-to-go weekend day trip every Thursday evening. |
 | **Deterministic Pricing & Mobile Cards** | Proposals run through `travel.py` (`travel.py local` outputs 3 directly bookable domestic plans; `travel.py overseas` builds flight+hotel cards with airline times, room types, and clickable links) — preventing LLM price hallucinations. |
 | **Closed-Loop Pre-Trip Reminders** | Bookings, payments, changes, and cancellations are always confirmed by the owner. Once confirmed, `trip-reminders.py` schedules alerts **24 hours before free cancellation ends**, **the night before departure**, and **1 hour before departure**. |
@@ -29,7 +29,7 @@ Planning trips manually means refreshing fare trackers, comparing hotel rates, v
 flowchart TB
     subgraph S1["1. Deterministic Engine (Pricing, Scanning & Formatting)"]
         engine["travel.py Unified CLI<br/>overseas flight+hotel · local 3 plans · detail · remind"]
-        scanner["Trip Bot Scanner<br/>15-min flight scans · parallel lodging lookups"]
+        scanner["Trip Bot Scanner<br/>Background fare scans · hotels on request"]
         sched["Schedule Manager<br/>Rolling 12-month calendar & slot verification"]
     end
 
@@ -48,7 +48,7 @@ flowchart TB
 
 | Hermes Profile | Telegram Display Name | Responsibility |
 | --- | --- | --- |
-| `trip` | Trip Agent | Scans flights and queries lodging rates & price spreads |
+| `trip` | Trip Agent | Scans flights in the background and looks up lodging rates on request |
 | `travel-commander` | Travel Commander | Integrates dates, total trip budgets, and candidate proposals |
 | `schedule-manager` | Schedule Manager | Maintains the rolling 12-month schedule and verifies open travel windows |
 
@@ -94,12 +94,12 @@ py -3 .\setup.py resume --root "$workflowRoot"
 
 | Cron Job | Taipei Time | Purpose |
 | --- | --- | --- |
-| `travel-workflow/scanner` | Every 15 min | Updates local SQLite fares on the scanner's internal cadence |
+| `travel-workflow/scanner` | Every 15 min | Rescans the regions that are due (each about every 6 hours) and updates local SQLite fares |
 | `travel-workflow/weekly` | Mon 09:00 | Summarizes active opportunities, pending verifications, and missing inputs |
 | `travel-workflow/alerts` | Every 15 min | Sends each new flight deal once, listing calendar conflicts and marking an unknown budget or calendar as unconfirmed; reports once when scans have stopped for 24 hours |
 | `travel-workflow/weekend` *(optional)* | Thu 20:00 | Checks weekend calendar gaps and weather to propose a complete day trip (`setup.py enable-weekend`) |
 
-A missing budget or calendar never silences an alert. The background scans fares only: a hotel list is looked up when someone asks for it (a minute or two), and each Google block in a row doubles the pause before the next scan, up to a day. Observed fares may differ from live checkout pricing — always re-verify before booking. Archive expired opportunities with `archive-opportunities.py`.
+A missing budget or calendar never silences an alert. The background scans fares, plus any hotel you chose to watch; a hotel list is looked up when someone asks for it (a minute or two), and each Google block in a row doubles the pause before the next scan, up to a day. Observed fares may differ from live checkout pricing — always re-verify before booking. Archive expired opportunities with `archive-opportunities.py`.
 
 ## Verification, Upgrades & Migration
 
