@@ -17,7 +17,7 @@ Planning trips manually means refreshing fare trackers, comparing hotel rates, v
 
 | Capability | How It Works |
 | --- | --- |
-| **15-Min Background Fare & Hotel Scanning** | `Trip Agent` refreshes flight and lodging price spreads into local SQLite every 15 minutes and triggers alert evaluation only when price signals actually change. |
+| **15-Min Background Fare & Hotel Scanning** | `Trip Agent` refreshes flight and lodging price spreads into local SQLite every 15 minutes and each new flight deal is sent once. |
 | **Rolling 12-Month Calendar Check** | `Schedule Manager` tracks full available trip windows (separating assignment deadlines from blocked travel time) and optionally pushes a ready-to-go weekend day trip every Thursday evening. |
 | **Deterministic Pricing & Mobile Cards** | Proposals run through `travel.py` (`travel.py local` outputs 3 directly bookable domestic plans; `travel.py overseas` builds flight+hotel cards with airline times, room types, and clickable links) — preventing LLM price hallucinations. |
 | **Closed-Loop Pre-Trip Reminders** | Bookings, payments, changes, and cancellations are always confirmed by the owner. Once confirmed, `trip-reminders.py` schedules alerts **24 hours before free cancellation ends**, **the night before departure**, and **1 hour before departure**. |
@@ -96,10 +96,10 @@ py -3 .\setup.py resume --root "$workflowRoot"
 | --- | --- | --- |
 | `travel-workflow/scanner` | Every 15 min | Updates local SQLite fares on the scanner's internal cadence |
 | `travel-workflow/weekly` | Mon 09:00 | Summarizes active opportunities, pending verifications, and missing inputs |
-| `travel-workflow/alerts` | Every 15 min | Triggers evaluation only when scan signals change and dates/budget/calendar match |
+| `travel-workflow/alerts` | Every 15 min | Sends each new flight deal once, listing calendar conflicts and marking an unknown budget or calendar as unconfirmed; reports once when scans have stopped for 24 hours |
 | `travel-workflow/weekend` *(optional)* | Thu 20:00 | Checks weekend calendar gaps and weather to propose a complete day trip (`setup.py enable-weekend`) |
 
-Alerts stay silent whenever budget or calendar coverage is incomplete or expired. Observed fares may differ from live checkout pricing — always re-verify before booking. Archive expired opportunities with `archive-opportunities.py`.
+A missing budget or calendar never silences an alert. Hotel lists are prepared in the background only within 24 hours of someone opening one, so fare scans meet fewer Google blocks. Observed fares may differ from live checkout pricing — always re-verify before booking. Archive expired opportunities with `archive-opportunities.py`.
 
 ## Verification, Upgrades & Migration
 
@@ -111,7 +111,7 @@ py -3 "$env:HERMES_HOME/profiles/travel-commander/scripts/travel-scout.py" --sna
 py -3 .\setup.py check --root "$workflowRoot"
 ```
 
-- **`setup.py check`**: Read-only health check reporting cron state, delivery targets, missing scanner dependencies, consecutive failures, and blocking gaps (`budget`, `calendar_coverage`). Exits `1` on issues. GitHub Actions (`.github/workflows/test.yml`) runs scanner tests, TypeScript checks, and Python unit tests on every push and PR.
+- **`setup.py check`**: Read-only health check reporting cron state, delivery targets, missing scanner dependencies, consecutive failures, and running alerts that cannot read the scanner's data. Exits `1` on issues. GitHub Actions (`.github/workflows/test.yml`) runs scanner tests, TypeScript checks, and Python unit tests on every push and PR.
 - **`setup.py sync-live` / `live-souls`**: Syncs scripts (including `travel.py`), plugins, and `{{INCLUDE:roles/_shared/...}}`-composed `SOUL.md` files into live profiles without touching private `SOUL.head.md` or user data.
 - **`setup.py upgrade`**: Safely updates unmodified role prompts, scripts, and plugins while preserving your calendar, preferences, and opportunities (stops on hand-edited conflicts unless `--force` is passed). Use `setup.py delivery local|telegram` to switch delivery channels.
 - **Migration**: Install into a fresh `HERMES_HOME` and transfer `shared/annual-schedule/calendar.json` plus `preferences.json` and `opportunities.json` under `shared/travel-workflow/` after verifying schemas.

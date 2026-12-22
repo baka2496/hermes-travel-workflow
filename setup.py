@@ -93,6 +93,7 @@ MODEL_SETTING_KEYS = {
 
 PACKAGE_SCRIPTS = (
     ("scripts/travel-scout.py", "profiles/travel-commander/scripts/travel-scout.py"),
+    ("scripts/travel-alerts.py", "profiles/travel-commander/scripts/travel-alerts.py"),
     ("scripts/scan-trip.py", "profiles/trip/scripts/scan-trip.py"),
     ("scripts/travel.py", "shared/travel-workflow/travel.py"),
     ("scripts/phone-check.py", "shared/travel-workflow/phone-check.py"),
@@ -114,6 +115,10 @@ PACKAGE_SCRIPTS = (
     ("scripts/upkeep.py", "shared/travel-workflow/upkeep.py"),
     ("skills/travel-planning/SKILL.md", "profiles/travel-commander/skills/travel-planning/SKILL.md"),
 )
+
+# Turns an alerts job that asked a model into the script job install() creates.
+ALERT_JOB_EDIT = ("--monitor-script", "", "--script", "travel-alerts.py", "--no-agent", "--no-continuity",
+                  "--failure-deliver", "", "--prompt", "")
 
 INCLUDE_DIRECTIVE = re.compile(r"^\{\{INCLUDE:([^}\n]+)\}\}\s*$", re.M)
 
@@ -178,9 +183,14 @@ def rendered(path, root):
 # by hand and drifted from roles/ (the live trip still said to paste trip-cost.py by hand). Each now keeps
 # only its own rules (who it is, its paths and IDs, which stay out of this public repo) in SOUL.head.md,
 # with {{INCLUDE:roles/_shared/…}} lines for the shared rules; `live-souls` builds SOUL.md from the two.
-LIVE_SOULS = ("trip", "project-manager")
-LIVE_PLUGINS = ("project-manager", "trip", "us-market")
+LIVE_PLUGINS = ("project-manager", "travel-commander", "trip", "us-market", "schedule-manager")
 LIVE_HEAD = "SOUL.head.md"
+
+
+def live_commander(root):
+    """The running commander's profile: renamed from project-manager to travel-commander in December
+    2026, after which sync-live and the live checks skipped it without a word."""
+    return next((p for p in ("travel-commander", "project-manager") if (root / "profiles" / p).is_dir()), "travel-commander")
 
 
 def sync_live(root, *, python=None, force=False, stamp=None):
@@ -213,8 +223,11 @@ def sync_live(root, *, python=None, force=False, stamp=None):
     for source, target in PACKAGE_SCRIPTS:
         if target.startswith("shared/travel-workflow/"):
             dest = root / target
-        elif source == "scripts/travel-scout.py" and (root / "profiles/project-manager").is_dir():
-            dest = root / "profiles/project-manager/scripts/travel-scout.py"
+        elif target.startswith("profiles/travel-commander/scripts/"):
+            home = root / "profiles" / live_commander(root)
+            if not home.is_dir():
+                continue
+            dest = home / "scripts" / Path(target).name
         elif source == "scripts/scan-trip.py" and (root / "profiles/trip").is_dir():
             dest = root / "profiles/trip/scripts/scan-trip.py"
         else:
@@ -248,7 +261,7 @@ def live_souls(root, *, write=False, python=None, stamp=None):
     import difflib
     stamp = stamp or datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
     status = 0
-    for profile in LIVE_SOULS:
+    for profile in ("trip", live_commander(root)):
         home = root / "profiles" / profile
         head, soul = home / LIVE_HEAD, home / "SOUL.md"
         if not head.is_file():
@@ -315,16 +328,16 @@ def jobs(root, profile):
 
 
 def ensure_job(root, profile, name, schedule, prompt, deliver, *, script=None,
-               monitor=None, continuity=False):
+               continuity=False):
     prompt = prompt.strip()
     matches = [j for j in jobs(root, profile) if j.get("name") == name]
     created = not matches
     python = str(Path(sys.executable).resolve())
     expected = {"prompt": prompt, "deliver": deliver, "script": script,
-                "monitor_script": monitor, "no_agent": bool(script),
+                "monitor_script": None, "no_agent": bool(script),
                 "monitor_url": None, "timezone": "Asia/Taipei", "catch_up": False,
                 "context_from": ["self"] if continuity else None,
-                "interpreter": python if script or monitor else None,
+                "interpreter": python if script else None,
                 "failure_deliver": "local" if continuity else None,
                 "model": None, "provider": None, "base_url": None,
                 "skills": [], "enabled_toolsets": None, "workdir": None}
@@ -336,8 +349,6 @@ def ensure_job(root, profile, name, schedule, prompt, deliver, *, script=None,
                  "--timezone", "Asia/Taipei", "--paused"]
         if script:
             args += ["--script", script, "--no-agent", "--interpreter", python]
-        if monitor:
-            args += ["--monitor-script", monitor, "--interpreter", python]
         if continuity:
             args += ["--continuity", "--failure-deliver", "local"]
         run(root, *args)
@@ -368,7 +379,7 @@ def install(root, delivery, *, include_models=True):
         raise RuntimeError(f"Node 24 or newer is required; found {version}")
     scanner = (PACKAGE / "scanner").resolve()
     required = [PACKAGE / "roles" / f"{p}.md" for p in PROFILES]
-    required += [PACKAGE / "prompts" / f"{p}.md" for p in ("weekly", "alert")]
+    required += [PACKAGE / "prompts" / f"{p}.md" for p in ("weekly",)]
     required += [PACKAGE / source for source, _ in PACKAGE_SCRIPTS]
     required += [PACKAGE / "state" / f"{p}.json" for p in ("calendar", "preferences", "opportunities")]
     required += [PACKAGE / "plugins" / REPLY_CHECK / f for f in REPLY_CHECK_FILES]
@@ -447,11 +458,10 @@ def install(root, delivery, *, include_models=True):
     if not matches:
         run(root, "kanban", "boards", "create", "command-center")
     weekly = rendered(PACKAGE / "prompts/weekly.md", root).decode("utf-8")
-    alert = rendered(PACKAGE / "prompts/alert.md", root).decode("utf-8")
     ensure_job(root, "trip", "travel-workflow/scanner", "*/15 * * * *", "", "local", script="scan-trip.py")
     ensure_job(root, "travel-commander", "travel-workflow/weekly", "0 9 * * 1", weekly, delivery, continuity=True)
-    ensure_job(root, "travel-commander", "travel-workflow/alerts", "*/15 * * * *", alert, delivery,
-               monitor="travel-scout.py", continuity=True)
+    ensure_job(root, "travel-commander", "travel-workflow/alerts", "*/15 * * * *", "", delivery,
+               script="travel-alerts.py")
     receipt["settings"] = sorted(set(receipt.get("settings", [])) | {k for k, _ in applied_settings})
     receipt["delivery"] = delivery
     save_receipt(receipt_path, receipt)
@@ -509,6 +519,10 @@ def upgrade(root, *, force=False, include_models=True):
         run(root, "-p", profile, "config", "set", "tools.tool_search.defer",
             json.dumps(list(DEFERRED_TOOLS[profile])))
         run(root, "-p", profile, "plugins", "enable", REPLY_CHECK)
+    # Until 2026-12-22 a model decided each alert, behind a gate that never opened.
+    for job in jobs(root, "travel-commander"):
+        if job.get("name") == "travel-workflow/alerts" and job.get("monitor_script"):
+            run(root, "-p", "travel-commander", "cron", "edit", job["id"], *ALERT_JOB_EDIT)
     receipt["files"] = recorded
     receipt["settings"] = sorted(applied | {k for k, _ in new_settings})
     save_receipt(root / RECEIPT, receipt)
@@ -651,11 +665,13 @@ def check(root):
         result = subprocess.run([sys.executable, str(scout), "--root", str(root)], capture_output=True,
                                 text=True, encoding="utf-8", errors="replace")
         try:
-            signal = json.loads(result.stdout)
+            status = json.loads(result.stdout).get("status")
         except ValueError:
-            signal = {"status": "error"}
-        detail = ", ".join(signal.get("missing", [])) if signal.get("status") == "waiting" else ""
-        print(f"  alert gate: {signal.get('status')}{' (missing ' + detail + ')' if detail else ''}")
+            status = "error"
+        print(f"  saved fares: {status}")
+        # 2026-12-22: the alerts read "ok" for 25 days without a source to read.
+        if status not in ("ok", "empty") and "travel-workflow/alerts" in running:
+            problems.append(f"travel-workflow/alerts cannot read the scanner's data ({status}); no deal will be sent")
     problems.extend(growth_problems(root))
     if problems:
         print("Needs attention:")

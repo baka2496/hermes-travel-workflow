@@ -147,6 +147,10 @@ test('a background run stops for a lookup that starts meanwhile, and keeps what 
   assert.match(jobs, /const reason = backgroundPause\(readJobsState\(\)\);/);  // read fresh, not the start's copy
   assert.match(jobs, /for \(let index = 1; index <= PREFETCH_PER_LENGTH; index\+\+\) \{\s+if \(stepAside\(\)\) break watches;/);
   assert.match(jobs, /stepAside\(\) \? 0 : await profileHotels\(\)/);
+  // 2026-12-22: preparing lists nobody opened got Google to block the fare scans up to 7 times a day.
+  assert.match(jobs, /of lists \? await activeWatches\(\) : \[\]\)/);
+  assert.match(jobs, /!lists \|\| stepAside\(\)/);
+  assert.match(jobs, /if \(lists && state\.lastSelfCheck !== today/);
   assert.match(jobs, /&& !stepAside\(\)\) \{\s+alerts = await checkWatches\(\)/);
   assert.match(jobs, /state\.lastSelfCheck !== today && !stepAside\(\)/);
   const save = source.slice(source.indexOf('function saveJobsRun'), source.indexOf('/** Why the background'));
@@ -159,7 +163,7 @@ test('a background run stops for a lookup that starts meanwhile, and keeps what 
 test('a lookup someone waits on is noted; a limit pauses the background and plan says when to retry', () => {
   const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
   assert.match(source, /const USER_LOOKUPS = new Set\(\['trip', 'plan', 'hotels-for', 'rooms'/);
-  assert.match(source, /if \(USER_LOOKUPS\.has\(command\) && !checkOnly\) noteUserLookup\(\);/);
+  assert.match(source, /if \(USER_LOOKUPS\.has\(command\) && !checkOnly\) noteUserLookup\(LIST_LOOKUPS\.has\(command\)\);/);
   for (const name of ['async function runJobs', 'async function tick']) {
     const start = source.indexOf(name);
     assert.match(source.slice(start, start + 200), /backgroundPause\(/, name);
@@ -250,4 +254,21 @@ test('hotels command validates Taiwan city/dates/guests, respects blockedUntil, 
   const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
   assert.match(source, /expectedCountryCode\(stay\.city\) === 'tw' \? 'stays-tw' : 'stays'/);
   assert.match(source, /if \(expectedCountryCode\(stay\.city\) !== 'tw'\) \{\s*saveProfile\(/);
+});
+
+// 2026-12-22: with a scan just done and nobody opening hotel lists, a background run opens no page.
+test('hotel lists are prepared only while someone is opening them', { timeout: 60_000 }, () => {
+  const data = fresh('lists');
+  assert.equal(deals(data, 'add-region', 'Japan', '日本').status, 0);
+  const statePath = join(data, 'jobs-state.json');
+  writeFileSync(statePath, JSON.stringify({ listOpenedAt: new Date(Date.now() - 25 * 3_600_000).toISOString() }));
+  const idle = deals(data, 'jobs');
+  assert.equal(idle.status, 0, idle.stderr);
+  assert.match(idle.stdout, /jobs: 0 alerts, 0 problems/);
+  assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).lastSelfCheck, null);
+  deals(data, 'hotels-for', 'T1');
+  assert.ok(Date.now() - Date.parse(JSON.parse(readFileSync(statePath, 'utf8')).listOpenedAt) < 60_000);
+  const before = JSON.parse(readFileSync(statePath, 'utf8')).listOpenedAt;
+  deals(data, 'trip'); // a dated search shows no prepared list
+  assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).listOpenedAt, before);
 });

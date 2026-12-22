@@ -1129,6 +1129,10 @@ async function checkWatches(): Promise<string[]> {
 // hotels then get photos ready, which the user asked for on 2026-10-20), a pause between page-heavy
 // steps, watches every six hours, and a three-hour pause after any block.
 const PREFETCH_PER_LENGTH = 2;
+// Preparing hotel lists opens some 15 hotel pages for each of 6 stays after every scan. 2026-12-22: Google
+// blocked that up to 7 times a day, 3 hours each, and the fare scans (3 pages) waited along, for lists
+// nobody opened. So lists are prepared, and self-checked, only while the user is opening them.
+const LISTS_IN_USE_HOURS = 24;
 const PAUSE_BETWEEN_MS = 60_000;
 const WATCH_CHECK_HOURS = 6;
 const BLOCK_COOLDOWN_HOURS = 3;
@@ -1139,7 +1143,7 @@ const LIMIT_COOLDOWN_MINUTES = 20;
 // (2026-11-21: a card's plan met the limit right after the 14:16 background run).
 const USER_FIRST_MINUTES = 10;
 type JobsState = { prefetched: Record<string, string>; lastSelfCheck: string | null; lastWatchCheck: string | null; blockedUntil: string | null;
-  tripPausedUntil: string | null; userLookupAt: string | null };
+  tripPausedUntil: string | null; userLookupAt: string | null; listOpenedAt: string | null };
 const TRIP_PAUSE_HOURS = 6;
 
 const isLimited = (error: unknown) => error instanceof Error && error.name === 'GoogleLimitedError';
@@ -1147,7 +1151,7 @@ const isBlocked = (error: unknown) => error instanceof Error && (error.name === 
 const cooldownMs = (error: unknown) => isLimited(error) ? LIMIT_COOLDOWN_MINUTES * 60_000 : BLOCK_COOLDOWN_HOURS * 3_600_000;
 const pause = () => new Promise(resolve => setTimeout(resolve, PAUSE_BETWEEN_MS));
 
-const emptyJobsState = (): JobsState => ({ prefetched: {}, lastSelfCheck: null, lastWatchCheck: null, blockedUntil: null, tripPausedUntil: null, userLookupAt: null });
+const emptyJobsState = (): JobsState => ({ prefetched: {}, lastSelfCheck: null, lastWatchCheck: null, blockedUntil: null, tripPausedUntil: null, userLookupAt: null, listOpenedAt: null });
 const jobsStateFile = new JsonFile<JobsState>(dataFile('jobs-state.json'), emptyJobsState, value => {
   const saved = objectOf<Partial<JobsState>>('背景工作狀態')(value);
   return typeof saved === 'string' ? saved : { ...emptyJobsState(), ...saved };
@@ -1169,7 +1173,12 @@ function noteBlocked(error: unknown): boolean {
 }
 
 /** A lookup the user (or a card) is waiting for: the background steps aside for a while. */
-const noteUserLookup = () => writeJobsState({ ...readJobsState(), userLookupAt: new Date().toISOString() });
+const noteUserLookup = (list: boolean) => {
+  const at = new Date().toISOString();
+  writeJobsState({ ...readJobsState(), userLookupAt: at, ...(list ? { listOpenedAt: at } : {}) });
+};
+const listsInUse = (state: JobsState, now = Date.now()) =>
+  state.listOpenedAt !== null && now - Date.parse(state.listOpenedAt) < LISTS_IN_USE_HOURS * 3_600_000;
 
 /**
  * Saves what a background run changed onto the newest state. 2026-11-22: runJobs read the state at
@@ -1207,7 +1216,8 @@ async function runJobs() {
     return reason !== null;
   };
   try {
-    watches: for (const { watch, letter } of await activeWatches()) {
+    const lists = listsInUse(state);
+    watches: for (const { watch, letter } of lists ? await activeWatches() : []) {
       if (!watch.lastScanAt || state.prefetched[watch.id] === watch.lastScanAt.toISOString()) continue;
       for (let index = 1; index <= PREFETCH_PER_LENGTH; index++) {
         if (stepAside()) break watches;
@@ -1226,14 +1236,14 @@ async function runJobs() {
       state.prefetched[watch.id] = watch.lastScanAt.toISOString();
     }
     // Photos and room checks for the hotels of those lists, a few each run, ready before they are shown.
-    const profiled = stepAside() ? 0 : await profileHotels();
+    const profiled = !lists || stepAside() ? 0 : await profileHotels();
     if (profiled) say(`jobs: profiled ${profiled} hotels`);
     if ((!state.lastWatchCheck || Date.now() - Date.parse(state.lastWatchCheck) >= WATCH_CHECK_HOURS * 3_600_000) && !stepAside()) {
       alerts = await checkWatches();
       state.lastWatchCheck = new Date().toISOString();
     }
     const today = new Date().toISOString().slice(0, 10);
-    if (state.lastSelfCheck !== today && !stepAside()) {
+    if (lists && state.lastSelfCheck !== today && !stepAside()) {
       problems.push(...await selfCheck());
       state.lastSelfCheck = today;
     }
@@ -1464,6 +1474,7 @@ function setTravelers(value: string | undefined) {
 const [command = 'report', ...args] = process.argv.slice(2);
 // The commands someone is waiting on that read Google: the background steps aside after each.
 const USER_LOOKUPS = new Set(['trip', 'plan', 'hotels-for', 'rooms', 'watch', 'check', 'hotels']);
+const LIST_LOOKUPS = new Set(['hotels-for', 'rooms']);
 const limitIndex = args.indexOf('--limit');
 const limit = limitIndex >= 0 ? Math.min(40, Math.max(1, Number(args[limitIndex + 1]) || 10)) : 10;
 // The arguments without flags: `prefs --telegram` read the flag as a preference to set (2026-10-19).
@@ -1476,7 +1487,7 @@ const checkOnly = args.includes('--check'); // render as for Telegram, check the
 try {
   travelers = readTravelers();
   roomsNeeded = roomsNeededFor(travelers);
-  if (USER_LOOKUPS.has(command) && !checkOnly) noteUserLookup();
+  if (USER_LOOKUPS.has(command) && !checkOnly) noteUserLookup(LIST_LOOKUPS.has(command));
   if (command === 'report') await report(args.find(arg => !arg.startsWith('--') && arg !== args[limitIndex + 1]) ?? 'all', limit);
   else if (command === 'regions') regions();
   else if (command === 'add-region') addRegion(args[0], args[1]);

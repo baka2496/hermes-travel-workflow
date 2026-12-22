@@ -100,10 +100,10 @@ py -3 .\setup.py resume --root "$workflowRoot"
 | --- | --- | --- |
 | `travel-workflow/scanner` | 每 15 分鐘 | 按掃描器內部節奏更新 SQLite，將狀態寫進本機排程紀錄 |
 | `travel-workflow/weekly` | 週一 09:00 | 彙整近期機會、等待中的查核及必要的資料缺口 |
-| `travel-workflow/alerts` | 每 15 分鐘檢查 | Hermes 只在掃描訊號改變時啟動評估。符合日期、預算、行程與時效條件才提醒 |
+| `travel-workflow/alerts` | 每 15 分鐘檢查 | 每則新促銷送一次，附上行事曆撞期；預算或行程不明就標「未確認」照樣送。掃描停超過 24 小時會通知一次 |
 | `travel-workflow/weekend`（選用） | 週四 20:00 | 檢查本週末行事曆空檔與天氣，有空檔時主動推播一個完整一日遊提案（用 `setup.py enable-weekend --root "$workflowRoot"` 啟用） |
 
-預算或行程涵蓋資料不足時，提醒保持靜默。需要專員補查的機會留在看板，由旅遊總指揮官覆核，也會在週摘要接續。票價觀測可能與即時價格不同，請在決定前重新查價。訂位、付款、改票及取消由本人逐次確認；確認成行後可用 `trip-reminders.py` 自動排好免費取消前 24 小時、出發前一晚清單與出發前 1 小時導航提醒，長期累積的過期機會紀錄可用 `archive-opportunities.py` 歸檔。
+預算或行程資料不足時，提醒照樣送出並標明未確認。最近 24 小時有人打開過飯店清單，背景才會預先準備清單，減少被 Google 擋住而耽誤機票掃描。需要專員補查的機會留在看板，由旅遊總指揮官覆核，也會在週摘要接續。票價觀測可能與即時價格不同，請在決定前重新查價。訂位、付款、改票及取消由本人逐次確認；確認成行後可用 `trip-reminders.py` 自動排好免費取消前 24 小時、出發前一晚清單與出發前 1 小時導航提醒，長期累積的過期機會紀錄可用 `archive-opportunities.py` 歸檔。
 
 ## 檢查與移機
 
@@ -115,11 +115,11 @@ py -3 "$env:HERMES_HOME/profiles/travel-commander/scripts/travel-scout.py" --sna
 py -3 .\setup.py check --root "$workflowRoot"
 ```
 
-`setup.py check` 只讀取、不修改，會列出三個排程的狀態、投遞目標和最近一次結果，並指出缺少的掃描器套件、連續失敗的排程，以及提醒還在等待哪些資料（例如 `budget`、`calendar_coverage`）。有問題時結束代碼為 1。行程涵蓋的結束日已過時，提醒會視為涵蓋不足而保持靜默。推送到 GitHub 時，`.github/workflows/test.yml` 會自動執行上面三組測試。
+`setup.py check` 只讀取、不修改，會列出三個排程的狀態、投遞目標和最近一次結果，並指出缺少的掃描器套件、連續失敗的排程，以及提醒開著卻讀不到掃描資料的情況。有問題時結束代碼為 1。推送到 GitHub 時，`.github/workflows/test.yml` 會自動執行上面三組測試。
 
 要出方案時，機器人統一透過 `travel.py` 執行（`travel.py local` 一次給 3 個能直接訂的國內方案，`travel.py overseas` 直接查海外機酒並產出含去回程航空與時間、房型與可點擊連結的手機卡片，不再繞經多輪看板派工與 AI 覆核）。
 
-正在跑的 `trip`、`project-manager` 兩個 profile 不是 `install` 裝的：各自的 `SOUL.head.md` 只放自己的規則（身分、路徑、Telegram ID，不放進這個公開 repo），共用規則用 `{{INCLUDE:roles/_shared/…}}` 帶進來。執行 `py -3 .\setup.py sync-live --root "$workflowRoot"` 可一次將最新腳本（含 `travel.py`）、外掛與精簡 `SOUL.md` 同步到正式環境，不會動到使用者資料檔；只檢查規則可跑 `py -3 .\setup.py live-souls --root "$workflowRoot"`。
+正在跑的 `trip`、`travel-commander`（舊名 `project-manager`）兩個 profile 不是 `install` 裝的：各自的 `SOUL.head.md` 只放自己的規則（身分、路徑、Telegram ID，不放進這個公開 repo），共用規則用 `{{INCLUDE:roles/_shared/…}}` 帶進來。執行 `py -3 .\setup.py sync-live --root "$workflowRoot"` 可一次將最新腳本（含 `travel.py`）、外掛與精簡 `SOUL.md` 同步到正式環境，不會動到使用者資料檔；只檢查規則可跑 `py -3 .\setup.py live-souls --root "$workflowRoot"`。
 
 安裝命令可以重跑以檢查已安裝設定，並沿用這個資料目錄目前的投遞設定；若不想套用內建的個人輔助模型設定，安裝或升級時可加上 `--no-model-defaults`。拉下新版程式碼後，執行 `py -3 .\setup.py upgrade --root "$workflowRoot"` 可一次更新未經手改的角色規則、工具腳本、外掛與新設定，不會動到你的行程、偏好與機會紀錄（有手改過的檔案會停下來提醒，確認要覆蓋才加 `--force`）。要切換投遞方式時用 `setup.py delivery local|telegram`；重跑安裝時指定不同的 `--deliver`，安裝器會停止並提示改用這個指令，不會改動既有排程。若發現角色或排程定義衝突，先在本機檢視錯誤訊息。移機時使用新的 checkout 和 Hermes 資料目錄，按上面步驟配置帳號。需要延續原有行程和偏好時，在本機核對 schema 後移轉 `shared/annual-schedule/calendar.json` 及 `shared/travel-workflow/` 下的 `preferences.json` 與 `opportunities.json`。新安裝的 `runtime.json` 記錄新環境的路徑。個人資料、掃描 SQLite、帳號憑證、聊天紀錄和私人 Hermes 外掛由原環境獨立管理。
 

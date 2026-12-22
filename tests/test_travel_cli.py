@@ -597,6 +597,17 @@ class SyncLiveTests(unittest.TestCase):
         # User state is untouched
         self.assertEqual((shared / "preferences.json").read_text(encoding="utf-8"), user_prefs)
 
+    def test_sync_live_reaches_the_commander_under_its_new_name(self):
+        root = Path(scratch.new_dir("sync-live-renamed"))
+        home = root / "profiles/travel-commander"
+        (home / "plugins/travel-reply-check").mkdir(parents=True)
+        (root / "profiles/trip").mkdir()
+        for path in (home, root / "profiles/trip"):
+            (path / "SOUL.head.md").write_text("# 自己的規則\n", encoding="utf-8")
+        self.assertEqual(setup.sync_live(root, python="C:/py/python.exe", stamp="20261222T120000"), 0)
+        for name in ("scripts/travel-scout.py", "scripts/travel-alerts.py", "plugins/travel-reply-check/__init__.py", "SOUL.md"):
+            self.assertTrue((home / name).is_file(), name)
+
     def test_sync_live_propagates_missing_soul_head_error(self):
         root = Path(scratch.new_dir("sync-live-err"))
         (root / "profiles/trip").mkdir(parents=True)

@@ -21,7 +21,8 @@ ROLE_TOOLS = {"trip": ("terminal", "browser_exec", "clarify", "vision_analyze", 
               "schedule-manager": ("terminal", "clarify", "read_file", "patch")}
 HERMES = Path(os.environ.get("LOCALAPPDATA", "")) / "hermes" / "profiles"
 # The live profiles' own SOULs (characters): slimmed down >60% in V2.
-LIVE_SOUL_LIMITS = {"trip": 4_000, "project-manager": 4_500}
+COMMANDER = setup.live_commander(HERMES.parent)
+LIVE_SOUL_LIMITS = {"trip": 4_000, COMMANDER: 4_500}
 
 
 class RoleSizeTest(unittest.TestCase):
@@ -55,7 +56,7 @@ class ToolOutputSizeTest(unittest.TestCase):
         # 2026-11-22: `kanban list --json` printed the whole board (57,736 characters in the reply,
         # 118K by then) and compressed a 3-minute hand-off; the text list is 3.7K and has every card.
         for path in [ROOT / "roles" / "travel-commander.md",
-                     *([HERMES / "project-manager" / "SOUL.md"] if (HERMES / "project-manager" / "SOUL.md").is_file() else [])]:
+                     *([HERMES / COMMANDER / "SOUL.md"] if (HERMES / COMMANDER / "SOUL.md").is_file() else [])]:
             with self.subTest(path=path.name):
                 text = path.read_text(encoding="utf-8")
                 self.assertIn("list --sort created-desc", text)
@@ -104,7 +105,7 @@ class LiveProfilesTest(unittest.TestCase):
         # 2026-11-26: the hand-kept SOULs had drifted (the live trip still pasted trip-cost.py by hand).
         # Fix a difference with `py -3 setup.py live-souls --root <hermes> --write` (it backs up first).
         import re
-        for profile in setup.LIVE_SOULS:
+        for profile in LIVE_SOUL_LIMITS:
             head = HERMES / profile / setup.LIVE_HEAD
             if not head.is_file():
                 continue
@@ -136,7 +137,7 @@ class LiveProfilesTest(unittest.TestCase):
     def test_live_profiles_defer_their_unused_tools(self):
         wanted = {"trip": ("kanban_create", "delegate_task", "skill_manage", "memory", "kanban_request_changes",
                            "kanban_link", "kanban_attach", "kanban_attach_url", "kanban_heartbeat"),
-                  "project-manager": ("delegate_task", "skill_manage", "memory"),
+                  COMMANDER: ("delegate_task", "skill_manage", "memory"),
                   "commander": ("kanban_link", "kanban_attach", "kanban_attach_url", "kanban_heartbeat")}
         for profile, tools in wanted.items():
             with self.subTest(profile=profile):

@@ -42,8 +42,10 @@ class FakeHermes:
             job.update(enabled=True, state="scheduled")
         elif verb == "pause":
             job.update(enabled=False, state="paused")
-        elif verb == "edit":
+        elif verb == "edit" and "--deliver" in args:
             job["deliver"] = args[args.index("--deliver") + 1]
+        elif verb == "edit":
+            job.update(monitor_script=None, script=args[args.index("--script") + 1], no_agent="--no-agent" in args)
         path.write_text(json.dumps(data), encoding="utf-8")
         return ""
 
@@ -111,6 +113,35 @@ class SetupCommandTests(unittest.TestCase):
         self.assertEqual(setup.delivery_for(self.receipt(), None), "telegram")
         self.assertEqual(setup.delivery_for({"version": 1}, None), "local")
         self.assertEqual(setup.delivery_for(self.receipt(), "local"), "local")
+
+    def test_check_flags_running_alerts_that_have_nothing_to_read(self):
+        # 2026-12-22: the live alerts had no runtime.json to find the scanner with, and every run said "ok".
+        self.ready_runtime()
+        scout = self.root / "profiles/travel-commander/scripts/travel-scout.py"
+        scout.parent.mkdir(parents=True)
+        scout.write_bytes((REPO / "scripts/travel-scout.py").read_bytes())
+        self.serving = True
+        self.assertEqual(self.quiet(setup.check, self.root)[0], 0)
+        self.quiet(setup.set_state, self.root, "resume")
+        status, report = self.quiet(setup.check, self.root)
+        self.assertEqual(status, 1)
+        self.assertIn("no deal will be sent", report)
+
+    def test_upgrade_turns_the_model_alert_job_into_the_script_once(self):
+        data = json.loads(self.hermes.path("travel-commander").read_text(encoding="utf-8"))
+        data["jobs"][1]["monitor_script"] = "travel-scout.py"
+        self.hermes.path("travel-commander").write_text(json.dumps(data), encoding="utf-8")
+        edits = lambda: [c for c in self.hermes.calls if c[2:4] == ("cron", "edit")]
+        real, setup.run = setup.run, lambda root, *a: self.hermes(root, *a) if a[2] == "cron" else ""
+        try:
+            self.quiet(setup.upgrade, self.root)
+            self.quiet(setup.upgrade, self.root)
+        finally:
+            setup.run = real
+        self.assertEqual([c[4] for c in edits()], ["a1"])
+        job = json.loads(self.hermes.path("travel-commander").read_text(encoding="utf-8"))["jobs"][1]
+        self.assertEqual((job["script"], job["no_agent"], job["monitor_script"]), ("travel-alerts.py", True, None))
+        self.assertTrue((self.root / "profiles/travel-commander/scripts/travel-alerts.py").is_file())
 
     def test_unmanaged_root_is_refused(self):
         other = Path(scratch.new_dir("hermes-setup-unmanaged-"))
@@ -329,7 +360,7 @@ class LiveSoulTests(unittest.TestCase):
         status, out = self.run_live()
         self.assertEqual(status, 1)
         self.assertIn("trip: SOUL.md differs", out)
-        self.assertIn("project-manager: no SOUL.head.md", out)
+        self.assertIn("travel-commander: no SOUL.head.md", out)
         self.assertEqual((self.home / "SOUL.md").read_text(encoding="utf-8"), OLD_SOUL)
         self.assertFalse(list(self.home.glob("SOUL.before-*")))
 
