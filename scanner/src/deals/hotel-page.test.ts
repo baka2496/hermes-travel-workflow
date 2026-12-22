@@ -591,6 +591,10 @@ describe('dorm beds', () => {
       .toContain('Jinshan+Taiwan');
     expect(buildHotelSearchUrl({ city: 'Taitung', checkIn: '2026-12-12', checkOut: '2026-12-13', currency: 'TWD', country: 'TW' }))
       .toContain('Taitung+Taiwan');
+    // 2026-12-08: a 高知 deal quoted Costa Gama Home Stay in Kochi, India.
+    expect(buildHotelSearchUrl({ city: 'Kochi', checkIn: '2027-03-06', checkOut: '2027-03-08', currency: 'TWD', country: 'TW' }))
+      .toContain('Kochi+Japan');
+    expect(isWrongCountryHotel('Kochi', { name: 'Costa Gama Home Stay', address: 'Fort Kochi, Kochi, Kerala 682001, India' })).toBe(true);
     // Taiwan addresses parse clean district/township names (English postcode after/before Taiwan, and Chinese format)
     expect(hotelArea('No. 10, Jiaoxi Rd, Jiaoxi Township, Yilan County, Taiwan 262')).toEqual({ label: '礁溪', postcode: 262 });
     expect(hotelArea('No. 88, Guangming Rd, Beitou District, Taipei City, Taiwan 112')).toEqual({ label: '北投區', postcode: 112 });

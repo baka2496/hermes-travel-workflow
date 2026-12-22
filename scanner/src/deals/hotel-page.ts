@@ -350,6 +350,7 @@ const NEARBY_AREAS: Record<string, NearbyArea[]> = {
  */
 const SEARCH_AREAS: Record<string, string> = {
   Okinawa: 'Naha', Tokyo: 'Tokyo 23 wards',
+  Kochi: 'Kochi Japan', // 2026-12-08: a 高知 deal quoted a home stay in Kochi, India
   Jiaoxi: 'Jiaoxi Taiwan', Beitou: 'Beitou Taipei', Wulai: 'Wulai Taiwan', Tamsui: 'Tamsui Taiwan',
   Jinshan: 'Jinshan Taiwan', Jiufen: 'Jiufen Taiwan', Luodong: 'Luodong Taiwan', Suao: 'Suao Taiwan',
   Yilan: 'Yilan Taiwan', Hualien: 'Hualien Taiwan', Taitung: 'Taitung Taiwan', Penghu: 'Penghu Taiwan',
@@ -474,7 +475,7 @@ const TAIWAN_DESTINATION = /\b(taiwan|taipei|new taipei|beitou|wulai|tamsui|jins
 const TAIWAN_HOTEL_NAME = /\b(taipei|taiwan|ximen|ximending|wanhua|banqiao|kaohsiung|taichung|tainan|hualien|taitung|yilan|kenting|beitou|tamsui)\b|台北|臺北|台灣|臺灣|西門|萬華|康定館|中和館|花蓮|宜蘭|墾丁|烏來|北投/i;
 const TAIWAN_ADDRESS_COUNTRY = /\b(taiwan|taipei|new taipei)\b|台灣|臺灣|台北市|臺北市|新北市/i;
 const TAIWAN_TS_LOCATION = /\b(taiwan|taipei|new taipei|wanhua|ximending|datong district|zhongzheng district|zhongshan district|da'?an district|xinyi district|songshan district|banqiao|zhonghe|yonghe|taichung|kaohsiung|tainan|taoyuan|hsinchu|keelung|wulai)\b|台灣|臺灣|台北|臺北|新北|萬華|西門/i;
-const NON_JAPAN_COUNTRY = /\b(taiwan|south korea|thailand|vietnam|singapore|hong kong|macau|malaysia|philippines|indonesia|china)\b/i;
+const NON_JAPAN_COUNTRY = /\b(taiwan|south korea|thailand|vietnam|singapore|hong kong|macau|malaysia|philippines|indonesia|china|india|kerala)\b/i;
 
 /**
  * Parse a hotel's street address from Google Hotels' Overview tab text.

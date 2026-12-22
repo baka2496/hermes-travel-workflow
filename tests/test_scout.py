@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import re
 import sqlite3
@@ -11,9 +12,14 @@ from pathlib import Path
 import scratch
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
 
 
-class ScoutTests(unittest.TestCase):
+def stamp(when):
+    return when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class ScannerFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(scratch.new_dir("hermes-scout-test-"))
         self.scanner = self.root / "scanner"
@@ -21,92 +27,171 @@ class ScoutTests(unittest.TestCase):
         self.data.mkdir(parents=True)
         (self.data / "workflow-owner.json").write_text(json.dumps({"hermes_root": str(self.root)}), encoding="utf-8")
         self.put("shared/travel-workflow/runtime.json", {"scanner_dir": str(self.scanner), "timezone": "Asia/Taipei"})
+        self.now = datetime.now(timezone.utc)
+        self.start = (self.now + timedelta(days=40)).date()
 
     def put(self, name, value):
         p = self.root / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(value), encoding="utf-8")
 
-    def run_scout(self, *args):
-        result = subprocess.run([sys.executable, str(REPO / "scripts/travel-scout.py"), "--root", str(self.root), *args], text=True, capture_output=True, check=True)
-        return json.loads(result.stdout)
+    def run_script(self, name, *args):
+        return subprocess.run([sys.executable, str(REPO / "scripts" / name), "--root", str(self.root), *args],
+                              text=True, encoding="utf-8", capture_output=True, check=True).stdout
 
-    def ready(self):
-        self.put("shared/travel-workflow/preferences.json", {"budget": {"amount": 50000, "currency": "TWD", "scope": "entire_trip"}})
-        self.put("shared/annual-schedule/calendar.json", {"coverage": {"status": "verified", "start": "2026-01-01", "end": "2030-12-31", "checked_at": "2026-01-01T00:00:00Z"}})
-
-    def test_unscoped_budget_and_partial_calendar_remain_waiting(self):
-        self.put("shared/travel-workflow/preferences.json", {"budget": 50000})
-        self.put("shared/annual-schedule/calendar.json", {"coverage": {"status": "partial", "start": "2026-01-01", "end": "2030-12-31"}})
-        self.assertEqual(self.run_scout(), {"status": "waiting", "missing": ["budget", "calendar_coverage"]})
-
-    def database(self):
+    def database(self, *, scanned=timedelta(0)):
         source = (REPO / "scanner/src/store.ts").read_text(encoding="utf-8")
         schema = re.search(r"const SCHEMA = `([\s\S]*?)`;", source).group(1)
         database = self.data / "trip-bot.db"
-        now = datetime.now(timezone.utc)
-        self.now = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        stale = (now - timedelta(hours=13)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        future = (now + timedelta(days=10)).date().isoformat()
+        last, stale = stamp(self.now - scanned), stamp(self.now - timedelta(hours=13))
+        future = (self.now + timedelta(days=10)).date().isoformat()
         with sqlite3.connect(database) as db:
             db.executescript(schema)
-            db.execute("INSERT INTO watches (id, origin, originLabel, region, regionLabel, tripLength, nextScanAt, lastScanAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ("sample", "TPE", "Taipei", "Japan", "Japan", "7", self.now, self.now))
-            for price, at in [(9000, self.now), (1000, stale)]:
+            db.execute("INSERT INTO watches (id, origin, originLabel, region, regionLabel, tripLength, nextScanAt, lastScanAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ("sample", "TPE", "Taipei", "Japan", "Japan", "7", last, last))
+            for price, at in [(9000, last), (1000, stale)]:
                 db.execute("INSERT INTO observations (watchId, city, outboundDate, returnDate, stops, price, currency, scannedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ("sample", "Tokyo", future, future, 0, price, "TWD", at))
-            for key, kind, at in [("fresh", "deal", self.now), ("old", "deal", stale), ("digest", "digest", self.now)]:
-                db.execute("INSERT INTO alerts (watchId, kind, city, price, eventKey, message, createdAt, nextAttemptAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ("sample", kind, "Tokyo", 9000, key, "{}", at, at))
+        db.close()
         return database
 
-    def test_fresh_snapshot_and_signals_are_read_only(self):
-        self.ready()
+    def alert(self, key, *, kind="deal", age=timedelta(0), start=None, price=14996):
+        start = start or self.start
+        message = {"title": f"{key} NT$14,996・週末促銷", "body": "台北 → 旭川 來回 NT$14,996", "url": "https://www.google.com/travel/flights?q=x",
+                   "data": {"outboundDate": start.isoformat(), "returnDate": (start + timedelta(days=2)).isoformat()}}
+        at = stamp(self.now - age)
+        db = sqlite3.connect(self.data / "trip-bot.db")
+        with db:
+            db.execute("INSERT INTO alerts (watchId, kind, city, price, eventKey, message, createdAt, nextAttemptAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       ("sample", kind, "Asahikawa", price, key, json.dumps(message, ensure_ascii=False), at, at))
+        db.close()
+
+
+class ScoutTests(ScannerFixture):
+    def snapshot(self):
+        return json.loads(self.run_script("travel-scout.py", "--snapshot"))
+
+    def test_fresh_snapshot_is_read_only(self):
         database = self.database()
         before = hashlib.sha256(database.read_bytes()).digest()
-        snapshot = self.run_scout("--snapshot")
+        snapshot = self.snapshot()
         self.assertEqual(snapshot["status"], "ok")
         self.assertEqual([row["price"] for row in snapshot["active_watches"][0]["observations"]], [9000])
-        signal = self.run_scout()
-        self.assertEqual(signal["status"], "signals")
-        self.assertEqual([row["eventKey"] for row in signal["alerts"]], ["fresh"])
-        self.assertEqual(self.run_scout(), signal)
         self.assertEqual(hashlib.sha256(database.read_bytes()).digest(), before)
 
     def test_empty_and_missing_sources(self):
-        self.ready()
-        self.assertEqual(self.run_scout()["status"], "no_source")
+        self.assertEqual(self.snapshot()["status"], "no_source")
         self.assertFalse((self.data / "trip-bot.db").exists())
-        database = self.database()
-        with sqlite3.connect(database) as db:
+        db = sqlite3.connect(self.database())
+        with db:
             db.execute("UPDATE watches SET active = 0")
-        self.assertEqual(self.run_scout()["status"], "empty")
-        self.assertEqual(self.run_scout("--snapshot")["status"], "empty")
-
-    def test_invalid_budget_or_coverage_blocks_signals(self):
-        self.database()
-        for budget in [None, 1000, {"amount": True}, {"amount": -1}, {"amount": float("inf")}, {"amount": 1000, "scope": "flight_and_stay", "currency": "TWD"}]:
-            with self.subTest(budget=budget):
-                self.ready()
-                self.put("shared/travel-workflow/preferences.json", {"budget": budget})
-                self.assertEqual(self.run_scout(), {"status": "waiting", "missing": ["budget"]})
-        for coverage in [None, {}, {"status": "verified", "start": "2030-01-01", "end": "2026-01-01", "checked_at": "2026-01-01T00:00:00Z"}, {"status": "verified", "start": "2026-01-01", "end": "2030-01-01", "checked_at": "not-a-date"}]:
-            with self.subTest(coverage=coverage):
-                self.ready()
-                self.put("shared/annual-schedule/calendar.json", {"coverage": coverage})
-                self.assertEqual(self.run_scout(), {"status": "waiting", "missing": ["calendar_coverage"]})
-
-    def test_expired_calendar_coverage_blocks_signals(self):
-        self.database()
-        self.ready()
-        yesterday = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=1)).date().isoformat()
-        self.put("shared/annual-schedule/calendar.json", {"coverage": {"status": "verified", "start": "2026-01-01", "end": yesterday, "checked_at": "2026-01-01T00:00:00Z"}})
-        self.assertEqual(self.run_scout(), {"status": "waiting", "missing": ["calendar_coverage"]})
+        db.close()
+        self.assertEqual(self.snapshot()["status"], "empty")
 
     def test_another_installation_cannot_read_the_database(self):
-        self.ready()
         self.database()
         for owner in [{}, {"hermes_root": str(self.root / "someone-else")}]:
             (self.data / "workflow-owner.json").write_text(json.dumps(owner), encoding="utf-8")
-            self.assertEqual(self.run_scout()["status"], "no_source")
-            self.assertEqual(self.run_scout("--snapshot")["status"], "no_source")
+            self.assertEqual(self.snapshot()["status"], "no_source")
+
+
+class AlertTests(ScannerFixture):
+    """2026-12-22: 25 days without one deal sent, because a budget and a full calendar were required."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("calendar-check.py", "travel_money.py"):
+            (self.root / "shared/travel-workflow" / name).write_bytes((REPO / "scripts" / name).read_bytes())
+
+    def alerts(self, *args):
+        return self.run_script("travel-alerts.py", *args)
+
+    def test_a_deal_is_sent_without_budget_or_calendar_and_says_so(self):
+        self.put("shared/travel-workflow/preferences.json", {"budget": None})
+        self.put("shared/annual-schedule/calendar.json", {"events": [], "coverage": {"status": "partial", "unknown_ranges": [
+            {"start": "2026-01-01", "end_exclusive": "2040-01-01", "domains": ["personal"]}]}})
+        self.database()
+        self.alert("旭川")
+        text = self.alerts()
+        self.assertIn("✈️ 旭川 NT$14,996", text)
+        self.assertIn("預算未確認", text)
+        self.assertIn("有沒有空未確認", text)
+        self.assertIn("價格可能已變", text)
+        self.assertIn("[看航班、訂票](https://", text)
+
+    def test_missing_preferences_and_calendar_files_do_not_stop_a_deal(self):
+        self.database()
+        self.alert("旭川")
+        text = self.alerts()
+        self.assertIn("旭川", text)
+        self.assertIn("行程未確認", text)
+
+    def test_each_deal_is_sent_once_and_a_dry_run_records_nothing(self):
+        self.database()
+        self.alert("旭川")
+        self.assertIn("旭川", self.alerts("--dry-run"))
+        self.assertIn("旭川", self.alerts())
+        self.assertEqual(self.alerts(), "")
+        self.alert("大分")
+        again = self.alerts()
+        self.assertIn("大分", again)
+        self.assertNotIn("✈️ 旭川", again)
+
+    def test_old_departed_and_other_alerts_stay_silent(self):
+        self.database()
+        self.alert("過期", age=timedelta(hours=25))
+        self.alert("出發了", start=self.now.date() - timedelta(days=1))
+        self.alert("每日清單", kind="digest")
+        self.assertEqual(self.alerts(), "")
+
+    def test_calendar_conflicts_are_listed(self):
+        self.put("shared/annual-schedule/calendar.json", {"events": [
+            {"name": "期末考", "start": f"{self.start.isoformat()}T09:00:00+08:00", "end": f"{self.start.isoformat()}T12:00:00+08:00", "busy_status": "busy"}]})
+        self.database()
+        self.alert("旭川")
+        text = self.alerts()
+        self.assertIn("行事曆有事", text)
+        self.assertIn("期末考", text)
+
+    def test_a_given_budget_is_compared_for_the_whole_party(self):
+        (self.data / "settings.json").write_text(json.dumps({"travelers": 2}), encoding="utf-8")
+        self.database()
+        for key, amount, wanted in [("a", 25000, "已超過整趟預算 NT$25,000"), ("b", 45000, "整趟預算 NT$45,000")]:
+            self.put("shared/travel-workflow/preferences.json", {"budget": {"amount": amount, "currency": "TWD", "scope": "entire_trip"}})
+            self.alert(key)
+            text = self.alerts()
+            self.assertIn("2 人機票 NT$29,992", text)
+            self.assertIn(wanted, text)
+
+    def test_a_stopped_scanner_is_reported_once_until_it_recovers(self):
+        database = self.database(scanned=timedelta(hours=25))
+        self.assertIn("好價提醒停了", self.alerts())
+        self.assertEqual(self.alerts(), "")
+        db = sqlite3.connect(database)
+        with db:
+            db.execute("UPDATE watches SET lastScanAt = ?", (stamp(self.now),))
+        self.assertEqual(self.alerts(), "")
+        with db:
+            db.execute("UPDATE watches SET lastScanAt = ?", (stamp(self.now - timedelta(hours=30)),))
+        self.assertIn("好價提醒停了", self.alerts())
+        with db:
+            db.execute("UPDATE watches SET active = 0")
+        db.close()
+        self.assertEqual(self.alerts(), "")
+
+    def test_a_missing_source_is_reported_not_silent(self):
+        (self.root / "shared/travel-workflow/runtime.json").unlink()
+        self.assertIn("找不到掃描資料", self.alerts())
+        self.assertEqual(self.alerts(), "")
+
+    def test_messages_fit_a_phone(self):
+        spec = importlib.util.spec_from_file_location("phone_check", REPO / "scripts/phone-check.py")
+        phone = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(phone)
+        self.database()
+        self.alert("旭川")
+        for line in self.alerts().splitlines():
+            shown = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
+            width = sum(1 if ord(c) < 0x2E80 else 2 for c in shown)
+            self.assertLessEqual(width, phone.LINE_WIDTH, line)
 
 
 if __name__ == "__main__":
