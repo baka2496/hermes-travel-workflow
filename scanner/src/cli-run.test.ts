@@ -136,34 +136,32 @@ test('the background steps aside after a user lookup and during a Google pause',
   }
 });
 
-// 2026-11-22: a card's plan started while runJobs was prefetching, met the limit, and noted a pause;
-// runJobs then wrote back the state it had read at its start, erasing the pause and the user lookup.
-test('a background run stops for a lookup that starts meanwhile, and keeps what it noted', () => {
+// 2026-11-22: runJobs wrote back the state it had read at its start, erasing the pause a card's plan had
+// noted meanwhile, and the next run went straight back to Google.
+test('a background run saves onto the newest state', () => {
   const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
   const start = source.indexOf('async function runJobs');
   const jobs = source.slice(start, source.indexOf('\n}\n', start));
   assert.doesNotMatch(jobs, /writeJobsState\(state\)/);
-  assert.match(jobs, /saveJobsRun\(state\);/);
-  assert.match(jobs, /const reason = backgroundPause\(readJobsState\(\)\);/);  // read fresh, not the start's copy
-  assert.match(jobs, /for \(let index = 1; index <= PREFETCH_PER_LENGTH; index\+\+\) \{\s+if \(stepAside\(\)\) break watches;/);
-  assert.match(jobs, /stepAside\(\) \? 0 : await profileHotels\(\)/);
-  // 2026-12-22: preparing lists nobody opened got Google to block the fare scans up to 7 times a day.
-  assert.match(jobs, /of lists \? await activeWatches\(\) : \[\]\)/);
-  assert.match(jobs, /!lists \|\| stepAside\(\)/);
-  assert.match(jobs, /if \(lists && state\.lastSelfCheck !== today/);
-  assert.match(jobs, /&& !stepAside\(\)\) \{\s+alerts = await checkWatches\(\)/);
-  assert.match(jobs, /state\.lastSelfCheck !== today && !stepAside\(\)/);
-  const save = source.slice(source.indexOf('function saveJobsRun'), source.indexOf('/** Why the background'));
-  assert.match(save, /const fresh = readJobsState\(\);/);
-  assert.match(save, /\.\.\.fresh, prefetched: \{ \.\.\.fresh\.prefetched, \.\.\.run\.prefetched \}/);
-  assert.match(save, /blockedUntil: later\(fresh\.blockedUntil, run\.blockedUntil\)/);
-  assert.doesNotMatch(save, /userLookupAt/);  // the lookup noted meanwhile is the fresh one's
+  assert.match(jobs, /writeJobsState\(\{ \.\.\.readJobsState\(\), lastWatchCheck:/);
+});
+
+// 2026-12-22: hotel lists nobody had opened were prepared after every scan (about 90 pages against the
+// scan's 3). Google blocked that step from 12-02 on, right after each pause, and the fare scans waited too.
+test('the background opens no hotel lists', () => {
+  const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
+  for (const name of ['async function runJobs', 'async function tick']) {
+    const start = source.indexOf(name);
+    assert.ok(start > 0, name);
+    assert.doesNotMatch(source.slice(start, source.indexOf('\n}\n', start)),
+      /cachedStays|verifiedStays|checkHotelRooms|bookingRoomsFor|captureHotelList|listHotels|cachedFlights|checkAll|spawnSync|selfCheck|profileHotels/, name);
+  }
 });
 
 test('a lookup someone waits on is noted; a limit pauses the background and plan says when to retry', () => {
   const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
   assert.match(source, /const USER_LOOKUPS = new Set\(\['trip', 'plan', 'hotels-for', 'rooms'/);
-  assert.match(source, /if \(USER_LOOKUPS\.has\(command\) && !checkOnly\) noteUserLookup\(LIST_LOOKUPS\.has\(command\)\);/);
+  assert.match(source, /if \(USER_LOOKUPS\.has\(command\) && !checkOnly\) noteUserLookup\(\);/);
   for (const name of ['async function runJobs', 'async function tick']) {
     const start = source.indexOf(name);
     assert.match(source.slice(start, start + 200), /backgroundPause\(/, name);
@@ -219,8 +217,6 @@ test('plan fails fast with Google rate-limit note when jobs-state.json blockedUn
   const data = fresh('plan-blocked-fast');
   const futureBlocked = new Date(Date.now() + 25 * 60_000).toISOString();
   writeFileSync(join(data, 'jobs-state.json'), JSON.stringify({
-    prefetched: {},
-    lastSelfCheck: null,
     lastWatchCheck: null,
     blockedUntil: futureBlocked,
     tripPausedUntil: null,
@@ -243,7 +239,7 @@ test('hotels command validates Taiwan city/dates/guests, respects blockedUntil, 
   }
   const futureBlocked = new Date(Date.now() + 20 * 60_000).toISOString();
   writeFileSync(join(data, 'jobs-state.json'), JSON.stringify({
-    prefetched: {}, lastSelfCheck: null, lastWatchCheck: null,
+    lastWatchCheck: null,
     blockedUntil: futureBlocked, tripPausedUntil: null, userLookupAt: null,
   }));
   const run = deals(data, 'hotels', '礁溪', '2027-01-19', '2027-01-20', '2');
@@ -256,19 +252,34 @@ test('hotels command validates Taiwan city/dates/guests, respects blockedUntil, 
   assert.match(source, /if \(expectedCountryCode\(stay\.city\) !== 'tw'\) \{\s*saveProfile\(/);
 });
 
-// 2026-12-22: with a scan just done and nobody opening hotel lists, a background run opens no page.
-test('hotel lists are prepared only while someone is opening them', { timeout: 60_000 }, () => {
-  const data = fresh('lists');
-  assert.equal(deals(data, 'add-region', 'Japan', '日本').status, 0);
-  const statePath = join(data, 'jobs-state.json');
-  writeFileSync(statePath, JSON.stringify({ listOpenedAt: new Date(Date.now() - 25 * 3_600_000).toISOString() }));
-  const idle = deals(data, 'jobs');
-  assert.equal(idle.status, 0, idle.stderr);
-  assert.match(idle.stdout, /jobs: 0 alerts, 0 problems/);
-  assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).lastSelfCheck, null);
-  deals(data, 'hotels-for', 'T1');
-  assert.ok(Date.now() - Date.parse(JSON.parse(readFileSync(statePath, 'utf8')).listOpenedAt) < 60_000);
-  const before = JSON.parse(readFileSync(statePath, 'utf8')).listOpenedAt;
-  deals(data, 'trip'); // a dated search shows no prepared list
-  assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).listOpenedAt, before);
+// 2026-12-22: the daily check of saved lists nearly went out with the hotel pages; it opens none.
+test('saved lists are still checked once a day', { timeout: 60_000 }, () => {
+  const data = fresh('daily-check');
+  const now = new Date().toISOString();
+  mkdirSync(join(data, 'cache'), { recursive: true });
+  writeFileSync(join(data, 'cache', 'flights-0123456789abcdef.json'), JSON.stringify({ savedAt: now,
+    key: ['Taipei', { city: 'Osaka', outboundDate: '2027-06-12', returnDate: '2027-06-16' }, 'TWD', 'TW'], value: { market: null, flights: [] } }));
+  const saved = () => JSON.parse(readFileSync(join(data, 'jobs-state.json'), 'utf8'));
+  const first = deals(data, 'jobs');
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(saved().lastSelfCheck, now.slice(0, 10));
+  const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('function savedDataProblems');
+  assert.match(source.slice(start, source.indexOf('\n}\n', start)), /auditCache\(\)/);
+  assert.match(source, /if \(state\.lastSelfCheck !== today\) \{\s+problems\.push\(\.\.\.savedDataProblems\(\)\);/);
+});
+
+// 2026-12-22: the long pause is the background's; someone asking for a price waits 3 hours at most.
+test('a long background pause does not turn a user lookup away', { timeout: 60_000 }, () => {
+  const data = fresh('long-pause');
+  const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  writeFileSync(join(data, 'jobs-state.json'), JSON.stringify({ blockedUntil: at(-9), backgroundUntil: at(12), blockStreak: 4 }));
+  assert.match(deals(data, 'tick').stdout, /tick: paused until .* after a Google block/);
+  const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
+  for (const name of ['async function planForCard', 'async function hotelsForCard']) {
+    const start = source.indexOf(name);
+    const body = source.slice(start, source.indexOf('\n}\n', start));
+    assert.match(body, /readJobsState\(\)\.blockedUntil/, name);
+    assert.doesNotMatch(body, /backgroundPause/, name);
+  }
 });

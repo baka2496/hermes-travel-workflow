@@ -8,7 +8,7 @@
 //   hotels-for <code> [--nearby]                       hotels for the city (or cheaper nearby areas) and dates of a report option
 //   watch <code> / watch-hotel <n> / watches / unwatch <n>  price-drop alerts for a trip (and a hotel from the last list)
 //   tick                                               every 15 min (scheduled task): due region scans, daily lists, alerts, then jobs
-//   jobs                                               background: prefetch hotels, check watches, daily self-check
+//   jobs                                               background: check the watched trips; opens no hotel lists
 //   rooms <n>                                          room types of hotel n from the last hotel list, with photos (Booking.com)
 //   travelers [N]                                      show or set how many people travel together (1-9)
 // This portable build prints locally; Hermes owns account setup and delivery.
@@ -27,6 +27,7 @@ import { airlineName, bedText, flightLines, noPlanReason, phoneLines, shortDurat
 import { readdirSync, readFileSync } from 'node:fs';
 import { auditFlights, auditStays, type AuditPick } from './audit';
 import { createHash } from 'node:crypto';
+import { backgroundPausedUntil, BLOCK_PAUSE_HOURS, LIMIT_PAUSE_MINUTES, pauseAfterBlock, type GooglePause } from './google-pause';
 import { freshProfile, importLegacyProfiles, saveProfile } from './hotel-profiles';
 import { spawnSync } from 'node:child_process';
 import { checkOutput } from './rules';
@@ -208,8 +209,8 @@ const shownNightly = (pick: { nightly: number; sites: readonly SiteOffer[] }) =>
  * confirmed private rooms come first priced at that room's rate.
  */
 /**
- * Results kept for a few hours in trip-bot.db (`query_cache`), so a hotel list the background job
- * already fetched ("deals prefetch") opens in seconds instead of a minute or two of page loads.
+ * Results kept for a few hours in trip-bot.db (`query_cache`), so a hotel list opened
+ * before comes back in seconds instead of a minute or two of page loads.
  */
 const CACHE_DIR = join(DATA_DIR, 'cache'); // legacy read-only fallback during transition
 const CACHE_HOURS = 6;
@@ -548,37 +549,6 @@ async function bookingRoomsFor(pick: Pick, stay: Stay, currency: string): Promis
   return found?.rooms ?? [];
 }
 
-// Hotels profiled per background run: few, so Booking does not start challenging the visits.
-const PROFILES_PER_RUN = 4;
-
-/**
- * Profile the hotels of the lists already prepared (the prefetched stays) that have no fresh profile
- * yet, a few per run, so their photos and room checks are ready when a list is shown (the user's
- * request, 2026-10-20). Returns how many were fetched.
- */
-async function profileHotels(limit = PROFILES_PER_RUN): Promise<number> {
-  let fetched = 0;
-  const since = new Date(Date.now() - CACHE_PRUNE_HOURS * 3_600_000).toISOString();
-  for (const row of listCacheEntries(['stays'], since)) {
-    let key: [Stay, string, ...unknown[]];
-    let value: { picks: Pick[] } | null;
-    try {
-      key = JSON.parse(row.keyJson) as [Stay, string, ...unknown[]];
-      value = JSON.parse(row.valueJson) as { picks: Pick[] } | null;
-    } catch { continue; }
-    const [stay, currency] = key;
-    for (const pick of value?.picks ?? []) {
-      if (fetched >= limit) return fetched;
-      if (isWrongCountryPick(stay.city, pick)) continue;
-      if (freshProfile(pick.hotel.name)) continue;
-      await bookingRoomsFor(pick, stay, currency);
-      fetched++;
-      await pause();
-    }
-  }
-  return fetched;
-}
-
 const BOOKING_CHECK_CONCURRENCY = 3;
 
 async function ownBathrooms(picks: readonly Pick[], stay: Stay, currency: string): Promise<Pick[]> {
@@ -806,7 +776,7 @@ async function planForCard(cityArg: string | undefined, outboundDate: string | u
   const found = await cachedFlights(origin, stay, currency, country).catch(error => {
     if (!isBlocked(error)) throw error;
     noteBlocked(error);
-    return { limitedMinutes: Math.max(1, Math.round(cooldownMs(error) / 60_000)) };
+    return { limitedMinutes: isLimited(error) ? LIMIT_PAUSE_MINUTES : BLOCK_PAUSE_HOURS * 60 };
   });
   if (found && 'limitedMinutes' in found) {
     say(`${heading}\n\n${planLimitedNote(found.limitedMinutes)}`);
@@ -854,7 +824,7 @@ async function hotelsForCard(cityArg: string | undefined, checkIn: string | unde
   const result = await cachedStays(watch, stay, PLAN_ROOM_CHECK_CANDIDATES, PLAN_MAX_HOTELS, false, true).catch(error => {
     if (!isBlocked(error)) throw error;
     noteBlocked(error);
-    return { limitedMinutes: Math.max(1, Math.round(cooldownMs(error) / 60_000)) };
+    return { limitedMinutes: isLimited(error) ? LIMIT_PAUSE_MINUTES : BLOCK_PAUSE_HOURS * 60 };
   });
   if (result && 'limitedMinutes' in result) {
     say(`${heading}\n\n${planLimitedNote(result.limitedMinutes)}`);
@@ -1117,41 +1087,26 @@ async function checkWatches(): Promise<string[]> {
 }
 
 /**
- * Background work, run every few hours by the "Trip Bot Jobs" scheduled task:
- *  - after each new region scan, fetch the hotels and flights of the two cheapest options of
- *    every trip length into the cache, so tapping an option answers in seconds;
- *  - check watched trips for price drops;
- *  - once a day, a self-check of the hotel pipeline that reports to Telegram when results look
- *    broken (the user should not be the one to find a Google change).
+ * Background work after the region scans: check the trips the user watches for price drops and, once a day,
+ * the data already saved.
+ *
+ * It reads no hotel lists. Until 2026-12-22 it prepared some 90 hotel pages after every scan so that a list
+ * opened at once. From 12-02 Google blocked exactly that step (at least 111 of 171 pauses), and the fare
+ * scans waited out each pause with it. A hotel list is now looked up when someone asks for it.
  */
-// Kept low so background work never gets the home network blocked by Google (the region scanner and
-// the user's own lookups use the same address): two prefetches per trip length per scan (their
-// hotels then get photos ready, which the user asked for on 2026-10-20), a pause between page-heavy
-// steps, watches every six hours, and a three-hour pause after any block.
-const PREFETCH_PER_LENGTH = 2;
-// Preparing hotel lists opens some 15 hotel pages for each of 6 stays after every scan. 2026-12-22: Google
-// blocked that up to 7 times a day, 3 hours each, and the fare scans (3 pages) waited along, for lists
-// nobody opened. So lists are prepared, and self-checked, only while the user is opening them.
-const LISTS_IN_USE_HOURS = 24;
 const PAUSE_BETWEEN_MS = 60_000;
 const WATCH_CHECK_HOURS = 6;
-const BLOCK_COOLDOWN_HOURS = 3;
-// Google's "Oops, something went wrong" on every search (GoogleLimitedError): a shorter pause, but one,
-// since the background's own requests kept the limit on (2026-11-21).
-const LIMIT_COOLDOWN_MINUTES = 20;
 // The user's own lookups go first: after one, the background leaves Google alone for this long
 // (2026-11-21: a card's plan met the limit right after the 14:16 background run).
 const USER_FIRST_MINUTES = 10;
-type JobsState = { prefetched: Record<string, string>; lastSelfCheck: string | null; lastWatchCheck: string | null; blockedUntil: string | null;
-  tripPausedUntil: string | null; userLookupAt: string | null; listOpenedAt: string | null };
+type JobsState = GooglePause & { lastWatchCheck: string | null; lastSelfCheck: string | null; tripPausedUntil: string | null; userLookupAt: string | null };
 const TRIP_PAUSE_HOURS = 6;
 
 const isLimited = (error: unknown) => error instanceof Error && error.name === 'GoogleLimitedError';
 const isBlocked = (error: unknown) => error instanceof Error && (error.name === 'GoogleBlockedError' || isLimited(error));
-const cooldownMs = (error: unknown) => isLimited(error) ? LIMIT_COOLDOWN_MINUTES * 60_000 : BLOCK_COOLDOWN_HOURS * 3_600_000;
 const pause = () => new Promise(resolve => setTimeout(resolve, PAUSE_BETWEEN_MS));
 
-const emptyJobsState = (): JobsState => ({ prefetched: {}, lastSelfCheck: null, lastWatchCheck: null, blockedUntil: null, tripPausedUntil: null, userLookupAt: null, listOpenedAt: null });
+const emptyJobsState = (): JobsState => ({ blockedUntil: null, backgroundUntil: null, blockStreak: 0, lastWatchCheck: null, lastSelfCheck: null, tripPausedUntil: null, userLookupAt: null });
 const jobsStateFile = new JsonFile<JobsState>(dataFile('jobs-state.json'), emptyJobsState, value => {
   const saved = objectOf<Partial<JobsState>>('背景工作狀態')(value);
   return typeof saved === 'string' ? saved : { ...emptyJobsState(), ...saved };
@@ -1159,42 +1114,22 @@ const jobsStateFile = new JsonFile<JobsState>(dataFile('jobs-state.json'), empty
 const readJobsState = () => jobsStateFile.read();
 const writeJobsState = (state: JobsState) => jobsStateFile.write(state);
 
-/** The pause after a block: the longer of the one running and this one's. */
-const blockedUntilAfter = (state: JobsState, error: unknown) =>
-  new Date(Math.max(state.blockedUntil ? Date.parse(state.blockedUntil) : 0, Date.now() + cooldownMs(error))).toISOString();
-
-/** Any command that meets a Google block pauses the background jobs; returns whether it was new. */
+/** Any command that meets a Google block pauses the background; returns whether it was new. */
 function noteBlocked(error: unknown): boolean {
   const state = readJobsState();
-  const wasBlocked = state.blockedUntil !== null && Date.parse(state.blockedUntil) > Date.now();
-  state.blockedUntil = blockedUntilAfter(state, error);
-  writeJobsState(state);
-  return !wasBlocked;
+  writeJobsState({ ...state, ...pauseAfterBlock(state, isLimited(error)) });
+  return backgroundPausedUntil(state) === null;
 }
+/** "3 小時": how long the background now waits. */
+const pauseLength = () => `${Math.ceil((Date.parse(backgroundPausedUntil(readJobsState()) ?? new Date().toISOString()) - Date.now()) / 3_600_000)} 小時`;
 
 /** A lookup the user (or a card) is waiting for: the background steps aside for a while. */
-const noteUserLookup = (list: boolean) => {
-  const at = new Date().toISOString();
-  writeJobsState({ ...readJobsState(), userLookupAt: at, ...(list ? { listOpenedAt: at } : {}) });
-};
-const listsInUse = (state: JobsState, now = Date.now()) =>
-  state.listOpenedAt !== null && now - Date.parse(state.listOpenedAt) < LISTS_IN_USE_HOURS * 3_600_000;
-
-/**
- * Saves what a background run changed onto the newest state. 2026-11-22: runJobs read the state at
- * its start and wrote all of it back at its end, so the pause a card's plan noted meanwhile (and its
- * user lookup) vanished, and the next run went straight back to Google.
- */
-function saveJobsRun(run: JobsState) {
-  const fresh = readJobsState();
-  const later = (a: string | null, b: string | null) => (a && b ? (a > b ? a : b) : a ?? b);
-  writeJobsState({ ...fresh, prefetched: { ...fresh.prefetched, ...run.prefetched }, lastWatchCheck: run.lastWatchCheck,
-    lastSelfCheck: run.lastSelfCheck, blockedUntil: later(fresh.blockedUntil, run.blockedUntil) });
-}
+const noteUserLookup = () => writeJobsState({ ...readJobsState(), userLookupAt: new Date().toISOString() });
 
 /** Why the background should leave Google alone now, or null. */
-function backgroundPause(state: { blockedUntil: string | null; userLookupAt: string | null }, now = Date.now()): string | null {
-  if (state.blockedUntil && Date.parse(state.blockedUntil) > now) return `paused until ${state.blockedUntil} after a Google block`;
+function backgroundPause(state: JobsState, now = Date.now()): string | null {
+  const until = backgroundPausedUntil(state, now);
+  if (until) return `paused until ${until} after a Google block`;
   if (state.userLookupAt && now - Date.parse(state.userLookupAt) < USER_FIRST_MINUTES * 60_000) return `waiting: a user lookup ran at ${state.userLookupAt}`;
   return null;
 }
@@ -1208,100 +1143,37 @@ async function runJobs() {
   }
   const problems: string[] = [];
   let alerts: string[] = [];
-  // Checked again before each Google step: a lookup someone waits for (or a block) that starts while
-  // this runs gets Google to itself. 2026-11-22: a card's plan met the limit while this kept prefetching.
-  const stepAside = () => {
-    const reason = backgroundPause(readJobsState());
-    if (reason) say(`jobs: stopped, ${reason}`);
-    return reason !== null;
-  };
-  try {
-    const lists = listsInUse(state);
-    watches: for (const { watch, letter } of lists ? await activeWatches() : []) {
-      if (!watch.lastScanAt || state.prefetched[watch.id] === watch.lastScanAt.toISOString()) continue;
-      for (let index = 1; index <= PREFETCH_PER_LENGTH; index++) {
-        if (stepAside()) break watches;
-        try {
-          const { row } = await resolveOption(`${letter}${index}`);
-          const stay: Stay = { city: row.city, outboundDate: row.outboundDate, returnDate: row.returnDate };
-          // Not forced fresh: a stay still cached from the last six hours costs no requests.
-          await cachedFlights(watch.origin, stay, row.currency, watch.country);
-          await cachedStays(watch, stay, ROOM_CHECK_CANDIDATES, MAX_HOTELS);
-          await pause();
-        } catch (error) {
-          if (isBlocked(error)) throw error;
-          problems.push(`預先查 ${letter}${index} 失敗：${error instanceof Error ? error.message.slice(0, 80) : String(error)}`);
-        }
-      }
-      state.prefetched[watch.id] = watch.lastScanAt.toISOString();
-    }
-    // Photos and room checks for the hotels of those lists, a few each run, ready before they are shown.
-    const profiled = !lists || stepAside() ? 0 : await profileHotels();
-    if (profiled) say(`jobs: profiled ${profiled} hotels`);
-    if ((!state.lastWatchCheck || Date.now() - Date.parse(state.lastWatchCheck) >= WATCH_CHECK_HOURS * 3_600_000) && !stepAside()) {
+  if (!state.lastWatchCheck || Date.now() - Date.parse(state.lastWatchCheck) >= WATCH_CHECK_HOURS * 3_600_000) {
+    try {
       alerts = await checkWatches();
-      state.lastWatchCheck = new Date().toISOString();
+      // Onto the newest state: a card's lookup may have noted a pause meanwhile (2026-11-22).
+      writeJobsState({ ...readJobsState(), lastWatchCheck: new Date().toISOString() });
+    } catch (error) {
+      if (!isBlocked(error)) throw error;
+      noteBlocked(error);
+      // A limit lifts within its pause and needs no word to the user; a block is worth one.
+      if (!isLimited(error)) problems.push(`Google 暫時擋住自動查詢，背景工作暫停 ${pauseLength()}（你主動查詢照常，但可能也會失敗）`);
     }
-    const today = new Date().toISOString().slice(0, 10);
-    if (lists && state.lastSelfCheck !== today && !stepAside()) {
-      problems.push(...await selfCheck());
-      state.lastSelfCheck = today;
-    }
-  } catch (error) {
-    if (!isBlocked(error)) throw error;
-    state.blockedUntil = blockedUntilAfter(state, error);
-    // A limit lifts within its pause and needs no word to the user; a block is worth one.
-    if (!isLimited(error)) problems.push(`Google 暫時擋住自動查詢，背景工作暫停 ${BLOCK_COOLDOWN_HOURS} 小時（你主動查詢照常，但可能也會失敗）`);
   }
-  saveJobsRun(state);
+  const today = new Date().toISOString().slice(0, 10);
+  if (state.lastSelfCheck !== today) {
+    problems.push(...savedDataProblems());
+    writeJobsState({ ...readJobsState(), lastSelfCheck: today });
+  }
   for (const alert of alerts) await sendToTelegram([{ text: alert, photos: [] }], [[FLIGHT_LIST_BUTTON]]);
   if (problems.length) await sendToTelegram([{ text: `⚠️ trip bot 自我檢查發現問題\n${problems.map(problem => `• ${problem}`).join('\n')}`, photos: [] }], []);
   say(`jobs: ${alerts.length} alerts, ${problems.length} problems`);
 }
 
+
 /**
- * Today's hotel pipeline on the cheapest one-week option, judged on what the user sees: enough
- * hotels, photos, booking links and flights. Returns the problems found (empty when healthy).
+ * Once a day, what is wrong in the lists people looked up: a wrong room for the party, implausible or
+ * inconsistent prices, missing photos; not notes such as a hotel without a site link. Reads saved data only.
  */
-async function selfCheck(): Promise<string[]> {
-  const entry = (await activeWatches()).find(({ watch }) => watch.tripLength === 'week') ?? (await activeWatches())[0];
-  if (!entry?.watch.lastScanAt) return ['沒有可用的掃描結果'];
-  const { watch, letter } = entry;
-  const { row } = await resolveOption(`${letter}1`);
-  const stay: Stay = { city: row.city, outboundDate: row.outboundDate, returnDate: row.returnDate };
-  const problems: string[] = [];
-  const result = await cachedStays(watch, stay, ROOM_CHECK_CANDIDATES, MAX_HOTELS).catch(error => { if (isBlocked(error)) throw error; return null; });
-  const flights = await cachedFlights(watch.origin, stay, row.currency, watch.country).catch(error => { if (isBlocked(error)) throw error; return null; });
-  const picks = result?.picks ?? [];
-  if (picks.length < 3) problems.push(`住宿只找到 ${picks.length} 間（${cityLabel(row.city)}）`);
-  const withPhotos = picks.filter(pick => pick.photos && (pick.photos.rooms.length || pick.photos.bedroom.length)).length;
-  if (picks.length && withPhotos < picks.length / 2) problems.push(`只有 ${withPhotos}/${picks.length} 間有照片`);
-  const withSites = picks.filter(pick => recommendedSite(pick.sites)).length;
-  if (picks.length && withSites < picks.length / 2) problems.push(`只有 ${withSites}/${picks.length} 間有訂房網站`);
-  if (!flights?.flights.length) problems.push('讀不到航班清單');
-  else if (!flights.market) problems.push('讀不到 Google 的機票價格判斷');
-  // The data check over every cached list: report what would mislead (wrong room for the party,
-  // implausible or inconsistent prices, missing photos), not notes such as a hotel without a site link.
+function savedDataProblems(): string[] {
   const NOTES = /沒有任何訂房網站價格|共用衛浴/;
-  problems.push(...auditCache().filter(problem => !NOTES.test(problem)).slice(0, 8));
-  // Messages that went out breaking one of the user's rules since the last check.
-  problems.push(...recentRuleProblems(Date.now() - 86_400_000).slice(0, 8));
-  // And today's data through every command, as the user would tap through it.
-  const checked = spawnSync(process.execPath, [...process.execArgv, process.argv[1]!, 'check'], { encoding: 'utf8', timeout: 1_800_000 });
-  problems.push(...(checked.stdout ?? '').split('\n').filter(line => line.startsWith('✗')).map(line => line.slice(2)).slice(0, 8));
+  const problems = auditCache().filter(problem => !NOTES.test(problem)).slice(0, 8);
   return problems;
-}
-
-const LOGS_DIR = new URL('../logs/', import.meta.url);
-const RULES_LOG = new URL('../logs/rules.log', import.meta.url);
-
-/** Rule problems logged since a time, as "command：problem", each once. */
-function recentRuleProblems(since: number): string[] {
-  let log = '';
-  try { log = readFileSync(RULES_LOG, 'utf8'); } catch { return []; }
-  const found = log.split('\n').map(line => line.split('\t')).filter(([at]) => at && Date.parse(at) >= since)
-    .map(([, ran, problem]) => `${ran}：${problem}`);
-  return [...new Set(found)];
 }
 
 /**
@@ -1368,7 +1240,7 @@ async function tick() {
     await runDueDealWatches(sendAlert);
   } catch (error) {
     if (!isBlocked(error)) throw error;
-    if (noteBlocked(error) && !isLimited(error)) await sendAlert({ title: '⚠️ Google 暫時擋住自動查詢', body: `掃描和背景查詢暫停 ${BLOCK_COOLDOWN_HOURS} 小時，之後自動恢復。`, url: '' });
+    if (noteBlocked(error) && !isLimited(error)) await sendAlert({ title: '⚠️ Google 暫時擋住自動查詢', body: `掃描和背景查詢暫停 ${pauseLength()}，之後自動恢復。`, url: '' });
     return;
   }
   pruneObservations(new Date(Date.now() - OBSERVATION_DAYS * 86_400_000));
@@ -1474,7 +1346,6 @@ function setTravelers(value: string | undefined) {
 const [command = 'report', ...args] = process.argv.slice(2);
 // The commands someone is waiting on that read Google: the background steps aside after each.
 const USER_LOOKUPS = new Set(['trip', 'plan', 'hotels-for', 'rooms', 'watch', 'check', 'hotels']);
-const LIST_LOOKUPS = new Set(['hotels-for', 'rooms']);
 const limitIndex = args.indexOf('--limit');
 const limit = limitIndex >= 0 ? Math.min(40, Math.max(1, Number(args[limitIndex + 1]) || 10)) : 10;
 // The arguments without flags: `prefs --telegram` read the flag as a preference to set (2026-10-19).
@@ -1487,7 +1358,7 @@ const checkOnly = args.includes('--check'); // render as for Telegram, check the
 try {
   travelers = readTravelers();
   roomsNeeded = roomsNeededFor(travelers);
-  if (USER_LOOKUPS.has(command) && !checkOnly) noteUserLookup(LIST_LOOKUPS.has(command));
+  if (USER_LOOKUPS.has(command) && !checkOnly) noteUserLookup();
   if (command === 'report') await report(args.find(arg => !arg.startsWith('--') && arg !== args[limitIndex + 1]) ?? 'all', limit);
   else if (command === 'regions') regions();
   else if (command === 'add-region') addRegion(args[0], args[1]);
@@ -1511,7 +1382,6 @@ try {
   else if (command === 'audit') audit();
   else if (command === 'migrate-db') migrateDb();
   else if (command === 'check') await checkAll();
-  else if (command === 'profile') say(`profiled ${await profileHotels(Number(words[0]) || PROFILES_PER_RUN)} hotels`);
   else throw new Error('指令：report、trip、plan、hotels、hotels-for、rooms、watch、watch-hotel、watches、unwatch、travelers、regions、add-region、remove-region、scan-now、jobs');
   if (checkOnly && out.said) {
     const prefs = readUserPrefs();
@@ -1525,8 +1395,8 @@ try {
     // The user's own lookup met the block too: pause the background jobs so they do not prolong it.
     noteBlocked(error);
     console.error(isLimited(error)
-      ? `Google 暫時限流（每個查詢都回 Oops），約 ${LIMIT_COOLDOWN_MINUTES} 分鐘後再試。背景的預先查詢已暫停 ${LIMIT_COOLDOWN_MINUTES} 分鐘。`
-      : `Google 暫時擋住了自動查詢，通常幾小時內會恢復，請稍後再試。背景的預先查詢已暫停 ${BLOCK_COOLDOWN_HOURS} 小時。`);
+      ? `Google 暫時限流（每個查詢都回 Oops），約 ${LIMIT_PAUSE_MINUTES} 分鐘後再試，背景掃描也先暫停。`
+      : `Google 暫時擋住了自動查詢，通常幾小時內會恢復，請稍後再試。背景掃描已暫停 ${pauseLength()}。`);
   } else console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }
