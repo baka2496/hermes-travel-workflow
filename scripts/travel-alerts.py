@@ -21,7 +21,7 @@ HERMES_ROOT = Path(__file__).resolve().parents[3]
 TAIPEI = timezone(timedelta(hours=8))
 DEAL_AGE = timedelta(hours=24)      # an older fare is too likely gone; covers a night with the computer off
 STALLED_AFTER = timedelta(hours=24)  # scans are due every 6 hours and pause 3 after a Google block
-MAX_EVENTS = 3
+EVENT_LENGTH = 32  # characters of the first conflict shown: a whole deal stays within phone-check.py's 14 lines
 KEEP_SENT = 200
 
 
@@ -47,9 +47,10 @@ def calendar_line(root, start, end):
         return "📅 行程未確認（讀不到行事曆）"
     events, gaps = load(tool, "calendar_check").check(calendar, date.fromisoformat(start), date.fromisoformat(end))
     if events:
-        more = f"\n…共 {len(events)} 項" if len(events) > MAX_EVENTS else ""
-        return "📅 這幾天行事曆有事：\n" + "\n".join(f"• {line}" for line in events[:MAX_EVENTS]) + more
-    return "📅 行事曆沒排事" + ("，但資料不完整\n（有沒有空未確認）" if gaps else "")
+        first = events[0].split("，")[0]
+        first = first if len(first) <= EVENT_LENGTH else first[:EVENT_LENGTH - 1] + "…"
+        return f"📅 撞到 {len(events)} 件事{'，最早' if len(events) > 1 else ''}：{first}"
+    return "📅 行事曆不完整，有沒有空未確認" if gaps else "📅 行事曆沒排事"
 
 
 def budget_of(root):
@@ -66,20 +67,18 @@ def budget_line(root, price, travelers):
     budget, fares = budget_of(root), round(price * travelers)
     if budget is None:
         return "💰 預算未確認（還沒設定）"
-    if fares > budget:
-        return f"💰 {travelers} 人機票 {money(fares)}\n已超過整趟預算 {money(budget)}"
-    return f"💰 {travelers} 人機票 {money(fares)}\n整趟預算 {money(budget)}"
+    return f"💰 {travelers} 人機票 {money(fares)}，{'超過' if fares > budget else ''}預算 {money(budget)}"
 
 
 def deal_text(root, row, travelers):
     message = json.loads(row["message"])
     data = message["data"]
-    lines = [f"✈️ {message['title']}", "", message["body"], "",
+    # The body opens with the route and price, so the title would only say them twice.
+    seen = f"🕒 {local(row['createdAt']):%m/%d %H:%M} 的價格"
+    lines = [f"✈️ {message['body']}",
              calendar_line(root, data["outboundDate"], data["returnDate"]),
              budget_line(root, row["price"], travelers),
-             f"🕒 {local(row['createdAt']):%m/%d %H:%M} 掃到，價格可能已變"]
-    if message.get("url"):
-        lines.append(f"[看航班、訂票]({message['url']})")
+             f"{seen}・[看航班、訂票]({message['url']})" if message.get("url") else seen]
     return "\n".join(lines)
 
 
