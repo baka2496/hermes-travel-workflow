@@ -252,6 +252,23 @@ test('hotels command validates Taiwan city/dates/guests, respects blockedUntil, 
   assert.match(source, /if \(expectedCountryCode\(stay\.city\) !== 'tw'\) \{\s*saveProfile\(/);
 });
 
+// 2026-12-22: the daily check of saved lists nearly went out with the hotel pages; it opens none.
+test('saved lists are still checked once a day', { timeout: 60_000 }, () => {
+  const data = fresh('daily-check');
+  const now = new Date().toISOString();
+  mkdirSync(join(data, 'cache'), { recursive: true });
+  writeFileSync(join(data, 'cache', 'flights-0123456789abcdef.json'), JSON.stringify({ savedAt: now,
+    key: ['Taipei', { city: 'Osaka', outboundDate: '2027-06-12', returnDate: '2027-06-16' }, 'TWD', 'TW'], value: { market: null, flights: [] } }));
+  const saved = () => JSON.parse(readFileSync(join(data, 'jobs-state.json'), 'utf8'));
+  const first = deals(data, 'jobs');
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(saved().lastSelfCheck, now.slice(0, 10));
+  const source = readFileSync(new URL('./cli.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('function savedDataProblems');
+  assert.match(source.slice(start, source.indexOf('\n}\n', start)), /auditCache\(\)/);
+  assert.match(source, /if \(state\.lastSelfCheck !== today\) \{\s+problems\.push\(\.\.\.savedDataProblems\(\)\);/);
+});
+
 // 2026-12-22: the long pause is the background's; someone asking for a price waits 3 hours at most.
 test('a long background pause does not turn a user lookup away', { timeout: 60_000 }, () => {
   const data = fresh('long-pause');

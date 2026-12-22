@@ -1087,7 +1087,8 @@ async function checkWatches(): Promise<string[]> {
 }
 
 /**
- * Background work after the region scans: check the trips the user watches for price drops.
+ * Background work after the region scans: check the trips the user watches for price drops and, once a day,
+ * the data already saved.
  *
  * It reads no hotel lists. Until 2026-12-22 it prepared some 90 hotel pages after every scan so that a list
  * opened at once. From 12-02 Google blocked exactly that step (at least 111 of 171 pauses), and the fare
@@ -1098,14 +1099,14 @@ const WATCH_CHECK_HOURS = 6;
 // The user's own lookups go first: after one, the background leaves Google alone for this long
 // (2026-11-21: a card's plan met the limit right after the 14:16 background run).
 const USER_FIRST_MINUTES = 10;
-type JobsState = GooglePause & { lastWatchCheck: string | null; tripPausedUntil: string | null; userLookupAt: string | null };
+type JobsState = GooglePause & { lastWatchCheck: string | null; lastSelfCheck: string | null; tripPausedUntil: string | null; userLookupAt: string | null };
 const TRIP_PAUSE_HOURS = 6;
 
 const isLimited = (error: unknown) => error instanceof Error && error.name === 'GoogleLimitedError';
 const isBlocked = (error: unknown) => error instanceof Error && (error.name === 'GoogleBlockedError' || isLimited(error));
 const pause = () => new Promise(resolve => setTimeout(resolve, PAUSE_BETWEEN_MS));
 
-const emptyJobsState = (): JobsState => ({ blockedUntil: null, backgroundUntil: null, blockStreak: 0, lastWatchCheck: null, tripPausedUntil: null, userLookupAt: null });
+const emptyJobsState = (): JobsState => ({ blockedUntil: null, backgroundUntil: null, blockStreak: 0, lastWatchCheck: null, lastSelfCheck: null, tripPausedUntil: null, userLookupAt: null });
 const jobsStateFile = new JsonFile<JobsState>(dataFile('jobs-state.json'), emptyJobsState, value => {
   const saved = objectOf<Partial<JobsState>>('背景工作狀態')(value);
   return typeof saved === 'string' ? saved : { ...emptyJobsState(), ...saved };
@@ -1154,11 +1155,26 @@ async function runJobs() {
       if (!isLimited(error)) problems.push(`Google 暫時擋住自動查詢，背景工作暫停 ${pauseLength()}（你主動查詢照常，但可能也會失敗）`);
     }
   }
+  const today = new Date().toISOString().slice(0, 10);
+  if (state.lastSelfCheck !== today) {
+    problems.push(...savedDataProblems());
+    writeJobsState({ ...readJobsState(), lastSelfCheck: today });
+  }
   for (const alert of alerts) await sendToTelegram([{ text: alert, photos: [] }], [[FLIGHT_LIST_BUTTON]]);
   if (problems.length) await sendToTelegram([{ text: `⚠️ trip bot 自我檢查發現問題\n${problems.map(problem => `• ${problem}`).join('\n')}`, photos: [] }], []);
   say(`jobs: ${alerts.length} alerts, ${problems.length} problems`);
 }
 
+
+/**
+ * Once a day, what is wrong in the lists people looked up: a wrong room for the party, implausible or
+ * inconsistent prices, missing photos; not notes such as a hotel without a site link. Reads saved data only.
+ */
+function savedDataProblems(): string[] {
+  const NOTES = /沒有任何訂房網站價格|共用衛浴/;
+  const problems = auditCache().filter(problem => !NOTES.test(problem)).slice(0, 8);
+  return problems;
+}
 
 /**
  * Render every command the user taps through, as Telegram would get it, and check each against the
