@@ -1,60 +1,62 @@
-# Hermes 旅遊工作流（Hermes Travel Workflow）
+# Hermes Travel Workflow
+
+🌐 **English** | [繁體中文](README.zh-TW.md)
 
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-24+-339933?logo=nodedotjs&logoColor=white)
 ![Hermes Agent](https://img.shields.io/badge/Hermes_Agent-0.23.0-6366F1)
-![Telegram Bot](https://img.shields.io/badge/Telegram-手機卡片推播-26A5E4?logo=telegram&logoColor=white)
+![Telegram Bot](https://img.shields.io/badge/Telegram-Mobile_Trip_Cards-26A5E4?logo=telegram&logoColor=white)
 
-> **讓三個各司其職的 AI 助理幫你盯機票、對行事曆、組機酒方案，最後送到 Telegram 讓你點選決定——不用再手動翻十幾個訂房與比價網站。**
+> **Connect three specialized Hermes Agent roles to continuously scan flight and hotel spreads, cross-check your rolling 12-month calendar, build deterministic Telegram trip cards, and automate pre-trip reminders — while keeping every booking decision in human hands.**
 
-![Hermes 旅遊工作流系統運作總覽](docs/overview.png)
+![Hermes Travel Workflow System Architecture](docs/overview.png)
 
-## 這個專案在解決什麼問題？
+## What Problem Does This Solve?
 
-平常想出遊，常常要自己反覆刷機票、比飯店價差、對照課表與行事曆有沒有撞期，訂完還要記免費取消期限。這個專案把整個流程交給 **Hermes Agent** 自動運轉：
+Planning trips manually means refreshing fare trackers, comparing hotel rates, verifying calendar conflicts, and remembering free-cancellation deadlines. This repository bundles the **Trip Bot scanner**, **three Hermes profiles**, **Kanban handoff**, **cron schedules**, **self-grading exam suite**, and **clean data templates** into one automated workflow:
 
-| 核心能力 | 實際怎麼運作 |
+| Capability | How It Works |
 | --- | --- |
-| **背景自動掃票查房** | `Trip Agent` 每 15 分鐘背景更新機票與住宿價差並寫入 SQLite，只有價格訊號有變動時才啟動評估。 |
-| **全年行事曆空檔核對** | `Schedule Manager` 維護滾動 12 個月行程，自動避開課業與既有安排；也可選開週四主動推播本週末一日遊。 |
-| **確定性查價與手機卡片** | 統一由 `travel.py` 查價與排版（國內一次給 3 個可直接訂方案、海外組機酒含航空時間與房型），不讓 AI 亂編價格或連結。 |
-| **行前提醒閉環** | 訂位與付款一律由本人確認；確定成行後自動排程**免費取消前 24 小時**、**出發前一晚清單**與**出發前 1 小時導航提醒**。 |
-| **真實考題集自動驗收** | 把主人真實傳過的訊息做成考題集，每次改規則都能自動重考評分，確保排版與正確率不退步。 |
+| **15-Min Background Fare & Hotel Scanning** | `Trip Agent` refreshes flight and lodging price spreads into local SQLite every 15 minutes and triggers alert evaluation only when price signals actually change. |
+| **Rolling 12-Month Calendar Check** | `Schedule Manager` tracks full available trip windows (separating assignment deadlines from blocked travel time) and optionally pushes a ready-to-go weekend day trip every Thursday evening. |
+| **Deterministic Pricing & Mobile Cards** | Proposals run through `travel.py` (`travel.py local` outputs 3 directly bookable domestic plans; `travel.py overseas` builds flight+hotel cards with airline times, room types, and clickable links) — preventing LLM price hallucinations. |
+| **Closed-Loop Pre-Trip Reminders** | Bookings, payments, changes, and cancellations are always confirmed by the owner. Once confirmed, `trip-reminders.py` schedules alerts **24 hours before free cancellation ends**, **the night before departure**, and **1 hour before departure**. |
+| **Real-Message Exam Suite & Issue Auto-Fixer** | Replays historical owner messages to score bot outputs automatically after rule edits, and supports automated GitHub Issue reproduction, testing, and PR creation for owner review. |
 
-## 系統架構與角色分工
+## Architecture & Agent Roles
 
 ```mermaid
 flowchart TB
-    subgraph S1["1. 統一程式引擎（確定性查價與排版）"]
-        engine["travel.py 統一入口<br/>overseas 機酒・local 3方案・detail・remind"]
-        scanner["Trip Bot 掃描器<br/>每 15 分鐘背景掃票・平行查房"]
-        sched["Schedule Manager<br/>全年行程・時段核對與入曆"]
+    subgraph S1["1. Deterministic Engine (Pricing, Scanning & Formatting)"]
+        engine["travel.py Unified CLI<br/>overseas flight+hotel · local 3 plans · detail · remind"]
+        scanner["Trip Bot Scanner<br/>15-min flight scans · parallel lodging lookups"]
+        sched["Schedule Manager<br/>Rolling 12-month calendar & slot verification"]
     end
 
-    cmd["Travel Commander（精簡角色）<br/>理解需求・呼叫 travel.py・原樣交付"]
+    cmd["Travel Commander (Thin Orchestrator)<br/>Parse intent · Call travel.py · Deliver verbatim"]
 
-    subgraph S2["2. 交付與行前閉環"]
+    subgraph S2["2. Delivery & Pre-Trip Loop"]
         direction LR
-        out["Telegram 手機卡片<br/>含航空時間・房型・可點擊連結"] --> owner["本人決策<br/>確認訂位與付款"] --> remind["自動行前提醒<br/>取消前24h・前一晚・前1h"]
+        out["Telegram Mobile Cards<br/>Flights, room types & clickable links"] --> owner["Owner Decision<br/>Booking & Payment"] --> remind["Auto Pre-Trip Reminders<br/>24h cancel · Eve list · 1h nav"]
     end
 
     scanner --> engine
-    sched <-->|"核對／入曆"| cmd
+    sched <-->|"Verify / Calendar"| cmd
     engine --> cmd
     cmd --> S2
 ```
 
-| Hermes profile | Telegram 顯示名稱 | 工作 |
+| Hermes Profile | Telegram Display Name | Responsibility |
 | --- | --- | --- |
-| `trip` | Trip Agent | 掃描機票，查詢住宿與價差 |
-| `travel-commander` | Travel Commander | 整合日期、整趟費用與候選方案 |
-| `schedule-manager` | Schedule Manager | 管理滾動十二個月的行程，核對完整出遊時段 |
+| `trip` | Trip Agent | Scans flights and queries lodging rates & price spreads |
+| `travel-commander` | Travel Commander | Integrates dates, total trip budgets, and candidate proposals |
+| `schedule-manager` | Schedule Manager | Maintains the rolling 12-month schedule and verifies open travel windows |
 
-表中的名稱用來對照聊天機器人。舊版使用 `project-manager` 與 `us-market` 作為 profile ID；用舊版裝好的 Hermes 資料目錄請保留原 ID，或改用新的資料目錄重新安裝。Telegram Bot 的名稱由 Telegram 帳號端設定。三個 profile 使用原生 Hermes 的 `command-center` Kanban 交接。專員在原卡片附上可核對的成果，旅遊總指揮官覆核後才結案。日曆由 Schedule Manager 寫入，旅行偏好與機會紀錄由旅遊總指揮官維護。
+*(Legacy installations using `project-manager` and `us-market` profile IDs can retain them or reinstall into a fresh `HERMES_HOME`. Profiles coordinate via Hermes's native `command-center` Kanban board: specialists attach verifiable results and Travel Commander closes cards after review.)*
 
-## 在 Windows 安裝
+## Installation on Windows
 
-準備 Hermes CLI、Git、Node.js 24 以上、npm 和 Python 3.11 以上。安裝流程使用 Hermes 0.23.0 驗證。選擇位於 Git checkout 外的新 Hermes 資料目錄，每套環境使用獨立的 checkout。
+Requires **Hermes CLI** (validated on `0.23.0`), **Git**, **Node.js 24+**, **npm**, and **Python 3.11+**. Choose a dedicated `HERMES_HOME` outside your Git checkout:
 
 ```powershell
 git clone https://github.com/baka2496/hermes-travel-workflow.git
@@ -72,18 +74,11 @@ hermes -p trip cron list --all
 hermes -p travel-commander cron list --all
 ```
 
-安裝會建立三個暫停的排程，預設將結果留在 Hermes 本機紀錄。請在這個 Hermes 資料目錄設定三個 profile 的模型。若希望摘要和提醒送到 Telegram，執行 `py -3 .\setup.py delivery telegram --root "$workflowRoot"`（或首次安裝時加上 `--deliver telegram`），並為 `travel-commander` 本機設定已授權的 Telegram Bot 與 home channel。掃描器的輸出留在本機。透過 Hermes 管理模型和帳號憑證。
+Installation creates three paused cron jobs delivering to local Hermes logs by default. Configure model credentials in `HERMES_HOME`, and when ready to route digests and alerts to Telegram, run `py -3 .\setup.py delivery telegram --root "$workflowRoot"` (or pass `--deliver telegram` on initial install) with an authorized Telegram Bot and `home_channel` on `travel-commander`.
 
-安裝會把每個 profile 設成每天 04:00 後的第一則訊息開新對話（`session_reset`）。Hermes 0.21 起要另外裝外掛才會生效：`hermes plugins install hermes-session-reset-policy`，再 `hermes plugins enable hermes-session-reset-policy`。開新對話後，代理靠機會紀錄裡的 `pending_question` 接上前一天沒回答的按鈕問題；對不上時用 Hermes 內建的 `session_search` 搜舊對話。長期不變的偏好（同行人數、出發機場、不住共用衛浴等）由代理用 `memory` 記下，換新對話也記得。 [Hermes 排程](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron)
+Each profile is configured to reset sessions on the first message after `04:00` daily (`session_reset`; on Hermes 0.21+, install and enable `hermes-session-reset-policy`). Long-term preferences (party size, departure airport, no shared bathrooms, etc.) persist in Hermes `memory`, while pending inline-button questions carry across resets via `pending_question` in `opportunities.json`. See [Hermes Cron Docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron).
 
-## 啟動與第一次使用
-
-在上面的 PowerShell 繼續操作。
-
-1. 在 Trip Agent 指定欲監看的區域。內附掃描器的 `add-region` 會建立台北出發的監控。
-2. 請 Schedule Manager 核對你提供的日曆或 ICS，並記下資料涵蓋範圍。課業的截止日與實際占用的時段分開。
-3. 告訴旅遊總指揮官整趟預算、人數、旅行長度及目的地限制。單次旅行條件留在當次機會。
-4. 在 Hermes 啟動負責三個 profile 的 gateway，確認可派工後啟用所需排程。模型、Telegram 和 gateway 的設定依安裝方式及已授權的帳號而定。 [Hermes Kanban 派工](https://hermes-agent.nousresearch.com/docs/user-guide/features/kanban)
+## First Run & Schedules
 
 ```powershell
 py -3 "$env:HERMES_HOME/profiles/trip/scripts/scan-trip.py" add-region Japan 日本
@@ -92,18 +87,21 @@ py -3 "$env:HERMES_HOME/profiles/trip/scripts/scan-trip.py" regions
 py -3 .\setup.py resume --root "$workflowRoot"
 ```
 
-`setup.py resume` 依名稱找出三個排程並啟用，已啟用的會略過；`setup.py pause` 一次暫停三個排程。
+1. Register target regions with `Trip Agent` (`add-region` sets up Taipei-origin monitoring).
+2. Have `Schedule Manager` import your calendar / ICS and record its coverage range.
+3. Give `Travel Commander` your budget, party size, trip duration, and destination rules.
+4. Start the Hermes gateway covering all three profiles, then run `setup.py resume` (or `setup.py pause` to pause all three).
 
-| 排程 | 台北時間 | 工作 |
+| Cron Job | Taipei Time | Purpose |
 | --- | --- | --- |
-| `travel-workflow/scanner` | 每 15 分鐘 | 按掃描器內部節奏更新 SQLite，將狀態寫進本機排程紀錄 |
-| `travel-workflow/weekly` | 週一 09:00 | 彙整近期機會、等待中的查核及必要的資料缺口 |
-| `travel-workflow/alerts` | 每 15 分鐘檢查 | Hermes 只在掃描訊號改變時啟動評估。符合日期、預算、行程與時效條件才提醒 |
-| `travel-workflow/weekend`（選用） | 週四 20:00 | 檢查本週末行事曆空檔與天氣，有空檔時主動推播一個完整一日遊提案（用 `setup.py enable-weekend --root "$workflowRoot"` 啟用） |
+| `travel-workflow/scanner` | Every 15 min | Updates local SQLite fares on the scanner's internal cadence |
+| `travel-workflow/weekly` | Mon 09:00 | Summarizes active opportunities, pending verifications, and missing inputs |
+| `travel-workflow/alerts` | Every 15 min | Triggers evaluation only when scan signals change and dates/budget/calendar match |
+| `travel-workflow/weekend` *(optional)* | Thu 20:00 | Checks weekend calendar gaps and weather to propose a complete day trip (`setup.py enable-weekend`) |
 
-預算或行程涵蓋資料不足時，提醒保持靜默。需要專員補查的機會留在看板，由旅遊總指揮官覆核，也會在週摘要接續。票價觀測可能與即時價格不同，請在決定前重新查價。訂位、付款、改票及取消由本人逐次確認；確認成行後可用 `trip-reminders.py` 自動排好免費取消前 24 小時、出發前一晚清單與出發前 1 小時導航提醒，長期累積的過期機會紀錄可用 `archive-opportunities.py` 歸檔。
+Alerts stay silent whenever budget or calendar coverage is incomplete or expired. Observed fares may differ from live checkout pricing — always re-verify before booking. Archive expired opportunities with `archive-opportunities.py`.
 
-## 檢查與移機
+## Verification, Upgrades & Migration
 
 ```powershell
 npm --prefix scanner test
@@ -113,27 +111,24 @@ py -3 "$env:HERMES_HOME/profiles/travel-commander/scripts/travel-scout.py" --sna
 py -3 .\setup.py check --root "$workflowRoot"
 ```
 
-`setup.py check` 只讀取、不修改，會列出三個排程的狀態、投遞目標和最近一次結果，並指出缺少的掃描器套件、連續失敗的排程，以及提醒還在等待哪些資料（例如 `budget`、`calendar_coverage`）。有問題時結束代碼為 1。行程涵蓋的結束日已過時，提醒會視為涵蓋不足而保持靜默。推送到 GitHub 時，`.github/workflows/test.yml` 會自動執行上面三組測試。
+- **`setup.py check`**: Read-only health check reporting cron state, delivery targets, missing scanner dependencies, consecutive failures, and blocking gaps (`budget`, `calendar_coverage`). Exits `1` on issues. GitHub Actions (`.github/workflows/test.yml`) runs scanner tests, TypeScript checks, and Python unit tests on every push and PR.
+- **`setup.py sync-live` / `live-souls`**: Syncs scripts (including `travel.py`), plugins, and `{{INCLUDE:roles/_shared/...}}`-composed `SOUL.md` files into live profiles without touching private `SOUL.head.md` or user data.
+- **`setup.py upgrade`**: Safely updates unmodified role prompts, scripts, and plugins while preserving your calendar, preferences, and opportunities (stops on hand-edited conflicts unless `--force` is passed). Use `setup.py delivery local|telegram` to switch delivery channels.
+- **Migration**: Install into a fresh `HERMES_HOME` and transfer `shared/annual-schedule/calendar.json` plus `preferences.json` and `opportunities.json` under `shared/travel-workflow/` after verifying schemas.
 
-要出方案時，機器人統一透過 `travel.py` 執行（`travel.py local` 一次給 3 個能直接訂的國內方案，`travel.py overseas` 直接查海外機酒並產出含去回程航空與時間、房型與可點擊連結的手機卡片，不再繞經多輪看板派工與 AI 覆核）。
+## Automated Exam Suite
 
-正在跑的 `trip`、`project-manager` 兩個 profile 不是 `install` 裝的：各自的 `SOUL.head.md` 只放自己的規則（身分、路徑、Telegram ID，不放進這個公開 repo），共用規則用 `{{INCLUDE:roles/_shared/…}}` 帶進來。執行 `py -3 .\setup.py sync-live --root "$workflowRoot"` 可一次將最新腳本（含 `travel.py`）、外掛與精簡 `SOUL.md` 同步到正式環境，不會動到使用者資料檔；只檢查規則可跑 `py -3 .\setup.py live-souls --root "$workflowRoot"`。
+`exam/questions.json` stores anonymized real owner prompts (with relative date placeholders like `{週六}` resolved to the upcoming weekend). Run `py -3 .\tools\exam.py run` (or `--only <id>`, `list`) to grade the live bot against strict criteria: 3 directly bookable plans built via `format-plan.py`, passing mobile-width layout checks, zero fabricated budgets, and clarifying mismatched dates first. Any changes made to `opportunities.json` / `preferences.json` during testing are automatically restored afterward, and scorecards are saved under `<HERMES_HOME>/shared/travel-workflow/exam-results/`.
 
-安裝命令可以重跑以檢查已安裝設定，並沿用這個資料目錄目前的投遞設定；若不想套用內建的個人輔助模型設定，安裝或升級時可加上 `--no-model-defaults`。拉下新版程式碼後，執行 `py -3 .\setup.py upgrade --root "$workflowRoot"` 可一次更新未經手改的角色規則、工具腳本、外掛與新設定，不會動到你的行程、偏好與機會紀錄（有手改過的檔案會停下來提醒，確認要覆蓋才加 `--force`）。要切換投遞方式時用 `setup.py delivery local|telegram`；重跑安裝時指定不同的 `--deliver`，安裝器會停止並提示改用這個指令，不會改動既有排程。若發現角色或排程定義衝突，先在本機檢視錯誤訊息。移機時使用新的 checkout 和 Hermes 資料目錄，按上面步驟配置帳號。需要延續原有行程和偏好時，在本機核對 schema 後移轉 `shared/annual-schedule/calendar.json` 及 `shared/travel-workflow/` 下的 `preferences.json` 與 `opportunities.json`。新安裝的 `runtime.json` 記錄新環境的路徑。個人資料、掃描 SQLite、帳號憑證、聊天紀錄和私人 Hermes 外掛由原環境獨立管理。
+## Automated Issue Fixer
 
-## 考題集
+Opening a GitHub Issue describing a bug lets an agent reproduce the issue, implement a fix with tests, pass the full suite, and open a PR (`agent/issue-<number>`) for human review (never auto-merged):
 
-`exam/questions.json` 是主人真的傳過的訊息（日期寫成 `{週六}` 這類，會自動換成最近的週末）。`py -3 .\tools\exam.py run` 把每題丟給正在用的 bot（`hermes chat --source tool`，不會出現在對話清單），照固定標準打分數：三個能直接訂的方案、每個都是 `format-plan.py` 組的、手機排版檢查通過、沒寫主人沒說過的預算、日期對不上要先問。一題幾分鐘，全部約 30–60 分鐘；`--only <題目>` 只考幾題，`list` 列出題目。考完會把 bot 改到的 `opportunities.json`、`preferences.json` 放回考前（改過的版本另存 `*.exam-<時間>.json`），成績單在 `<Hermes>/shared/travel-workflow/exam-results/`。改規則後重考一次，分數沒掉才算改好；主人又抱怨新的事，就把那則訊息加成一題。
+- Processes only issues and comments authored by the repository owner (one at a time, oldest first).
+- Labels blocked issues `agent-blocked` until clarified; add `manual` to opt an issue out.
+- CI blocks agent PRs that modify code without tests or touch `.github/`, `tools/fix-queue.py`, or `.claude/skills/fix-issue/`.
+- See `.claude/skills/fix-issue/SKILL.md` and `py -3 tools/fix-queue.py next`.
 
-## 自動修問題
+## Scanner Provenance
 
-在 GitHub 開一個 issue 寫下哪裡不對，代理會自動重現問題、修好、跑完全部測試，然後開 PR 等你審查。它不會自己合併。
-
-- 只處理 repo 擁有者本人開的 issue，也只讀本人的留言；別人寫的內容不會交給代理。
-- 一次處理一個，從最舊的開始。分支名稱是 `agent/issue-<號碼>`。
-- 代理卡住時會在 issue 留言問你，並加上 `agent-blocked` 標籤；回覆後拿掉標籤就會再處理。不想讓代理碰的 issue 加上 `manual` 標籤。
-- 代理的 PR 改了程式卻沒有附測試，或改到 `.github/`、`tools/fix-queue.py`、`.claude/skills/fix-issue/`，CI 會擋下。
-
-做法寫在 `.claude/skills/fix-issue/SKILL.md`；`py -3 tools/fix-queue.py next` 可以看下一個會被處理的 issue。
-
-`scanner/` 收錄 Trip Bot 在提交 `baf9dfee219f396b83b6face4b085ee995d15530` 的執行與測試來源。原本的 `baka9881/trip-bot` GitHub repo 已刪除，這個目錄就是現在維護的版本，來源與修改內容見 [PROVENANCE](scanner/PROVENANCE.md)。整合版以本機 CLI 輸出接回 Hermes，排程的 Telegram 投遞由 Hermes 管理。
+`scanner/` incorporates the Trip Bot scanner runtime and tests (originally from commit `baf9dfee219f396b83b6face4b085ee995d15530`; the standalone `baka9881/trip-bot` repo was retired). Full provenance and changes are documented in [scanner/PROVENANCE.md](scanner/PROVENANCE.md).
