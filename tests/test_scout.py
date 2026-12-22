@@ -55,7 +55,10 @@ class ScannerFixture(unittest.TestCase):
 
     def alert(self, key, *, kind="deal", age=timedelta(0), start=None, price=14996):
         start = start or self.start
-        message = {"title": f"{key} NT$14,996・週末促銷", "body": "台北 → 旭川 來回 NT$14,996", "url": "https://www.google.com/travel/flights?q=x",
+        message = {"title": f"{key} NT$14,996・週末促銷", "url": "https://www.google.com/travel/flights?q=x",
+                   # As dealMessage() in scanner/src/deals/message.ts writes it, with a hotel.
+                   "body": f"台北 → {key} 來回 NT$14,996\n03/13–03/15・轉機 1 次\n📉 比平常便宜 NT$6,708\n（常見價 NT$21,704）\n\n🏨 住宿參考 ⭐4\n"
+                           "KOKO HOTEL Asahikawa Station\n每晚 NT$1,149・2晚 NT$2,298\n含機票約 NT$17,294\n\n1 人來回、房價 2 人計，訂前請再確認。",
                    "data": {"outboundDate": start.isoformat(), "returnDate": (start + timedelta(days=2)).isoformat()}}
         at = stamp(self.now - age)
         db = sqlite3.connect(self.data / "trip-bot.db")
@@ -111,11 +114,11 @@ class AlertTests(ScannerFixture):
         self.database()
         self.alert("旭川")
         text = self.alerts()
-        self.assertIn("✈️ 旭川 NT$14,996", text)
+        self.assertIn("✈️ 台北 → 旭川 來回 NT$14,996", text)
+        self.assertEqual(text.count("NT$14,996"), 1)
         self.assertIn("預算未確認", text)
         self.assertIn("有沒有空未確認", text)
-        self.assertIn("價格可能已變", text)
-        self.assertIn("[看航班、訂票](https://", text)
+        self.assertIn("的價格・[看航班、訂票](https://", text)
 
     def test_missing_preferences_and_calendar_files_do_not_stop_a_deal(self):
         self.database()
@@ -133,7 +136,7 @@ class AlertTests(ScannerFixture):
         self.alert("大分")
         again = self.alerts()
         self.assertIn("大分", again)
-        self.assertNotIn("✈️ 旭川", again)
+        self.assertNotIn("→ 旭川", again)
 
     def test_old_departed_and_other_alerts_stay_silent(self):
         self.database()
@@ -148,13 +151,29 @@ class AlertTests(ScannerFixture):
         self.database()
         self.alert("旭川")
         text = self.alerts()
-        self.assertIn("行事曆有事", text)
+        self.assertIn("撞到 1 件事：", text)
         self.assertIn("期末考", text)
+
+    def test_the_longest_deal_fits_the_phone_rules(self):
+        # 2026-12-22: the first live alert was 17 phone lines, over the 14 every travel message keeps to.
+        spec = importlib.util.spec_from_file_location("phone_check", REPO / "scripts/phone-check.py")
+        phone = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(phone)
+        self.put("shared/annual-schedule/calendar.json", {"events": [
+            {"name": f"普通物理實驗期末考與器材歸還暨下學期分組座談會議及全系師生聯合期末成果發表餐會{n}", "start": f"{self.start.isoformat()}T{n:02}:00:00+08:00", "end": f"{self.start.isoformat()}T{n:02}:50:00+08:00", "busy_status": "busy"} for n in range(9, 21)]})
+        self.put("shared/travel-workflow/preferences.json", {"budget": {"amount": 25000, "currency": "TWD", "scope": "entire_trip"}})
+        (self.data / "settings.json").write_text(json.dumps({"travelers": 2}), encoding="utf-8")
+        self.database()
+        self.alert("旭川")
+        text = self.alerts()
+        self.assertIn("撞到 12 件事，最早：", text)
+        self.assertIn("…\n", text)
+        self.assertEqual([p for p in phone.check(text)["problems"] if p["kind"] in ("too_long", "long_line")], [], text)
 
     def test_a_given_budget_is_compared_for_the_whole_party(self):
         (self.data / "settings.json").write_text(json.dumps({"travelers": 2}), encoding="utf-8")
         self.database()
-        for key, amount, wanted in [("a", 25000, "已超過整趟預算 NT$25,000"), ("b", 45000, "整趟預算 NT$45,000")]:
+        for key, amount, wanted in [("a", 25000, "，超過預算 NT$25,000"), ("b", 45000, "，預算 NT$45,000")]:
             self.put("shared/travel-workflow/preferences.json", {"budget": {"amount": amount, "currency": "TWD", "scope": "entire_trip"}})
             self.alert(key)
             text = self.alerts()
