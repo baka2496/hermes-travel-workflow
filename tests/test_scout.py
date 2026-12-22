@@ -160,13 +160,14 @@ class AlertTests(ScannerFixture):
         phone = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(phone)
         self.put("shared/annual-schedule/calendar.json", {"events": [
-            {"name": f"普通物理實驗期末考與器材歸還 {n}", "start": f"{self.start.isoformat()}T{n:02}:00:00+08:00", "end": f"{self.start.isoformat()}T{n:02}:50:00+08:00", "busy_status": "busy"} for n in range(9, 15)]})
+            {"name": f"普通物理實驗期末考與器材歸還暨下學期分組座談會議及全系師生聯合期末成果發表餐會{n}", "start": f"{self.start.isoformat()}T{n:02}:00:00+08:00", "end": f"{self.start.isoformat()}T{n:02}:50:00+08:00", "busy_status": "busy"} for n in range(9, 21)]})
         self.put("shared/travel-workflow/preferences.json", {"budget": {"amount": 25000, "currency": "TWD", "scope": "entire_trip"}})
         (self.data / "settings.json").write_text(json.dumps({"travelers": 2}), encoding="utf-8")
         self.database()
         self.alert("旭川")
         text = self.alerts()
-        self.assertIn("撞到 6 件事，最早：", text)
+        self.assertIn("撞到 12 件事，最早：", text)
+        self.assertIn("…\n", text)
         self.assertEqual([p for p in phone.check(text)["problems"] if p["kind"] in ("too_long", "long_line")], [], text)
 
     def test_a_given_budget_is_compared_for_the_whole_party(self):

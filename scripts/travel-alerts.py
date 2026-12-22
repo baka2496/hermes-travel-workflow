@@ -21,7 +21,7 @@ HERMES_ROOT = Path(__file__).resolve().parents[3]
 TAIPEI = timezone(timedelta(hours=8))
 DEAL_AGE = timedelta(hours=24)      # an older fare is too likely gone; covers a night with the computer off
 STALLED_AFTER = timedelta(hours=24)  # scans are due every 6 hours and pause 3 after a Google block
-EVENT_LENGTH = 32  # characters of the first conflict shown: a whole deal stays within phone-check.py's 14 lines
+EVENT_LENGTH = 27  # characters of the first conflict shown: a whole deal stays within phone-check.py's 14 lines
 KEEP_SENT = 200
 
 
