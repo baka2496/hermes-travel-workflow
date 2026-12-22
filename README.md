@@ -99,7 +99,7 @@ py -3 .\setup.py resume --root "$workflowRoot"
 | `travel-workflow/alerts` | Every 15 min | Sends each new flight deal once, listing calendar conflicts and marking an unknown budget or calendar as unconfirmed; reports once when scans have stopped for 24 hours |
 | `travel-workflow/weekend` *(optional)* | Thu 20:00 | Checks weekend calendar gaps and weather to propose a complete day trip (`setup.py enable-weekend`) |
 
-A missing budget or calendar never silences an alert. Hotel lists are prepared in the background only within 24 hours of someone opening one, so fare scans meet fewer Google blocks. Observed fares may differ from live checkout pricing — always re-verify before booking. Archive expired opportunities with `archive-opportunities.py`.
+A missing budget or calendar never silences an alert. The background scans fares only: a hotel list is looked up when someone asks for it (a minute or two), and each Google block in a row doubles the pause before the next scan, up to a day. Observed fares may differ from live checkout pricing — always re-verify before booking. Archive expired opportunities with `archive-opportunities.py`.
 
 ## Verification, Upgrades & Migration
 

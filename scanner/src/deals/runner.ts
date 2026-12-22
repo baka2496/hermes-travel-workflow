@@ -697,11 +697,14 @@ export type HotelLookup = (quote: ExploreQuote) => Promise<HotelSummary | null>;
  * before the write, so a slow page never holds the database.
  */
 export async function recordDealScan(watch: DealWatch, quotes: readonly ExploreQuote[], scannedAt: Date,
-  hotelsFor: HotelLookup = async () => null): Promise<{ deals: number }> {
+  hotelsFor: HotelLookup = async () => null): Promise<{ deals: number; blocked: GoogleBlockedError | null }> {
   const deals = findDeals(quotes, cityHistory(watch, scannedAt), scannedAt);
   const hotels = new Map<string, HotelSummary | null>();
+  let blocked: GoogleBlockedError | null = null;
   for (const deal of deals.slice(0, MAX_HOTEL_LOOKUPS)) {
+    if (blocked) break;  // the fares are still saved and sent, without a hotel
     hotels.set(deal.quote.city, await hotelsFor(deal.quote).catch(error => {
+      if (error instanceof GoogleBlockedError) blocked = error;
       console.error(`[deals] hotel lookup failed for ${deal.quote.city}: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown'}`);
       return null;
     }));
@@ -719,7 +722,7 @@ export async function recordDealScan(watch: DealWatch, quotes: readonly ExploreQ
         message: scanRecoveredMessage(context(watch), quotes.length) }, scannedAt);
     }
     updateWatch(watch.id, { lastScanAt: scannedAt, lastError: null, failureCount: 0, failureAlerted: false });
-    return { deals: deals.length };
+    return { deals: deals.length, blocked };
   });
 }
 
@@ -752,24 +755,25 @@ export function queueDueDigests(now = new Date()): number {
   return queued;
 }
 
-export async function scanDealWatch(watch: DealWatch, now = new Date(), capture = captureExplorePage) {
+export async function scanDealWatch(watch: DealWatch, now = new Date(), capture = captureExplorePage, hotelsFor?: HotelLookup) {
   if (!claimWatch(watch, new Date(now.getTime() + watch.intervalHours * 3_600_000))) return null;
+  let result: Awaited<ReturnType<typeof recordDealScan>>;
+  let quotes: ExploreQuote[];
   try {
-    const quotes = parseExplorePage(await capture(watch), now);
+    quotes = parseExplorePage(await capture(watch), now);
     if (!quotes.length) throw new Error('The Explore page showed no destination prices');
-    const result = await recordDealScan(watch, quotes, now, quote => lookupHotels(watch, quote));
+    result = await recordDealScan(watch, quotes, now, hotelsFor ?? (quote => lookupHotels(watch, quote)));
     console.log(`[deals] ${watch.origin}→${watch.region} (${watch.tripLength}): ${quotes.length} cities, ${result.deals} promotions`);
-    return { quotes: quotes.length, ...result };
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 300) : 'Scan failed';
     console.error(`[deals] ${watch.origin}→${watch.region} scan failed: ${message}`);
-    // Retry sooner than a full interval when Google was slow or blocked, and tell the user once
-    // when the failures keep repeating.
+    // Retry sooner than a full interval when Google was slow or blocked, later each time it stays so (1, 2,
+    // 4 hours), and tell the user once when the failures keep repeating.
     const failureCount = watch.failureCount + 1;
     const alertNow = !watch.failureAlerted && failureCount >= FAILURE_ALERT_AFTER;
     transaction(() => {
       updateWatch(watch.id, { lastError: message, failureCount, ...(alertNow ? { failureAlerted: true } : {}),
-        nextScanAt: new Date(now.getTime() + Math.min(watch.intervalHours, 1) * 3_600_000) });
+        nextScanAt: new Date(now.getTime() + Math.min(watch.intervalHours, 2 ** (failureCount - 1)) * 3_600_000) });
       if (alertNow) {
         addAlert({ watchId: watch.id, kind: 'health', eventKey: `health:${eventKey(watch.id, 'failing', now.toISOString())}`,
           message: scanFailingMessage(context(watch), failureCount, message) }, now);
@@ -779,6 +783,9 @@ export async function scanDealWatch(watch: DealWatch, now = new Date(), capture 
     if (error instanceof GoogleBlockedError) throw error;
     return null;
   }
+  // The scan itself is saved; the caller still has to pause.
+  if (result.blocked) throw result.blocked;
+  return { quotes: quotes.length, deals: result.deals };
 }
 
 /** Send queued alerts to the trip chat, retrying failures with backoff. */
